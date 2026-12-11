@@ -91,7 +91,7 @@ Collections remain local. Creating an Apple Photos album requires selecting resu
 - The viewer's optional AI requests have separate usage logs from the indexing budget.
 - These are local ad-hoc signed builds, not notarized public releases. The indexer needs a logged-in macOS user and Photos permission. It is not a root daemon.
 
-[Architecture and recovery](docs/architecture.md) describes checkpoints, deduplication, failure states, and remaining distribution requirements.
+[Architecture and recovery](docs/legacy-recovery.md) describes checkpoints, deduplication, failure states, and remaining distribution requirements.
 
 ## Checks
 
