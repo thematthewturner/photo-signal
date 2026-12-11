@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photo Signal · Collection profile</title>
+<style>
+:root{color-scheme:light;--ink:#24352d;--muted:#51645b;--line:#d9e2d9;--paper:#f6f7f1;--green:#27624e}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px system-ui,sans-serif}
+main{max-width:1160px;margin:auto;padding:clamp(20px,5vw,64px)}
+header{border-bottom:1px solid var(--line);padding-bottom:24px}h1{font:clamp(2.5rem,6vw,4.6rem)/1 Georgia,serif;margin:.25em 0}
+p{color:var(--muted);line-height:1.5}.controls{display:flex;flex-wrap:wrap;gap:16px;margin:24px 0}label{display:grid;gap:5px;font-size:.9rem}
+select,input{font:inherit;background:white;border:1px solid var(--line);border-radius:8px;padding:9px;color:var(--ink)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:20px}
+section{background:white;border:1px solid var(--line);border-radius:14px;padding:20px}h2{margin-top:0}
+ol{padding:0;list-style:none}.row{margin:0 0 12px}.numbers{display:flex;justify-content:space-between;gap:12px;margin-bottom:4px}
+.numbers span:last-child{white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--muted)}
+progress{width:100%;height:9px;accent-color:var(--green);display:block}footer{margin-top:22px}
+.timeline{margin-bottom:20px}.month-grid{display:grid;grid-template-columns:3.5rem repeat(12,minmax(36px,1fr));gap:4px;align-items:center;min-width:560px}
+.heat-scroll{overflow:auto;max-height:460px}.month-grid button{font:inherit;font-size:.72rem;border:1px solid var(--line);background:var(--fill);color:var(--fg);border-radius:5px;padding:6px 0;cursor:pointer}
+.month-grid button[aria-pressed=true]{outline:2px solid #ac5b25;outline-offset:-2px}.month-grid button:disabled{cursor:default}.month-label{text-align:center;font-size:.75rem}.timeline p{margin:.5em 0}
+.showcase{margin:24px 0}.showcase-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.showcase figure{margin:0}.showcase img{display:block;width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:8px}.showcase figcaption{font-size:.85rem;margin-top:6px}.metrics{display:flex;flex-wrap:wrap;gap:12px 22px;color:var(--green)}#trend{display:block;width:100%;height:225px}.trend{margin-bottom:20px}.trend p{font-size:.9rem}
+</style>
+<main>
+<header><strong>Photo Signal</strong><h1>Your photo collection</h1><p id="inventory" class="metrics"></p><p id="summary"></p><a href="best-of-2026.html">Best of 2026</a> · <a href="yearly-picks.html">Top 25 photos by year</a> · <a href="index.html">Detailed catalog fields</a></header>
+<section class="showcase" id="showcase" hidden><h2>Collection highlights</h2>
+<div class="showcase-grid" id="highlights"></div><p><a href="yearly-picks.html">Explore the top picks by year</a></p></section>
+<section class="trend"><h2>Capture volume by year</h2><p>All cataloged photos in green. Those with current AI metadata in gold. See exact counts in AI coverage below.</p>
+<canvas id="trend" role="img" aria-label="Annual capture volume and AI coverage"></canvas></section>
+<div class="controls">
+<label>Capture year<select id="year"></select></label>
+<label>Keyword category<select id="category"><option>Keywords</option><option>Settings</option><option>Activities</option><option>Objects</option><option>Animals</option><option>Image types</option></select></label>
+<label>Filter keywords<input id="query" type="search" placeholder="e.g. beach"></label>
+</div>
+<section class="timeline"><h2>Photo timeline</h2>
+<label>Heatmap measure<select id="measure"><option value="total">All cataloged photos</option><option value="indexed">AI-indexed photos</option></select></label>
+<p id="timeline-note"></p><div class="heat-scroll"><div id="heatmap" class="month-grid"></div></div></section>
+<section id="people" style="margin-bottom:20px"><h2>Top people</h2>
+<p>Counts are distinct photos per Apple Photos name in the selected period. One photo can count for several people.</p>
+<label>Find a person<input id="person-query" type="search" placeholder="Search names"></label><ol id="named-people"></ol></section>
+<div class="grid">
+<section><h2>Themes</h2><p>Groups of related labels and search phrases. A photo can appear in several themes.</p><ol id="themes"></ol></section>
+<section><h2 id="keyword-title">Keywords</h2><ol id="keywords"></ol></section>
+<section><h2>Subjects</h2><label>Visible subjects<select id="subject"><option>People</option><option>Animals</option><option>Objects</option></select></label><ol id="subjects"></ol></section>
+<section><h2>Technical quality</h2><p id="quality-summary"></p><label>Quality flag<select id="quality"><option>Blur</option><option>Exposure</option><option>Obstruction</option></select></label><ol id="quality-list"></ol></section>
+</div>
+<section style="margin-top:20px"><h2>AI coverage by year</h2><ol id="coverage"></ol></section>
+<footer><p id="snapshot"></p><p>Counts use current AI metadata and count each label once per photo. Keywords combine settings, activities, objects, and animals. Similar wording may appear under separate labels. The viewer contains aggregate counts and runs offline.</p></footer>
+</main>
+<script type="application/json" id="data">__PROFILE_DATA__</script>
+<script>
+const data = JSON.parse(document.getElementById('data').textContent);
+const get = id => document.getElementById(id);
+const fmt = n => n.toLocaleString();
+const percent = (n, total) => total ? (100 * n / total).toFixed(1) + '%' : '0%';
+const years = Object.keys(data.coverage).filter(x => x !== 'All years').sort().reverse();
+get('inventory').textContent = fmt(data.inventory?.[1] || 0) + ' photos · ' +
+  fmt(data.inventory?.[2] || 0) + ' videos · ' +
+  ((data.databaseBytes || 0) / 1e9).toFixed(2) + ' GB SQLite catalog';
+for (const photo of data.highlights || []) {
+  const figure = document.createElement('figure');
+  const img = document.createElement('img');
+  img.src = photo.image;
+  img.alt = photo.caption || 'Yearly highlight';
+  img.title = img.alt;
+  img.loading = 'lazy';
+  const caption = document.createElement('figcaption');
+  caption.textContent = photo.year + ' · Annual top pick';
+  figure.append(img, caption);
+  get('highlights').append(figure);
+}
+get('showcase').hidden = !data.highlights?.length;
+function drawTrend() {
+  const canvas = get('trend');
+  const width = canvas.clientWidth, height = canvas.clientHeight;
+  const scale = window.devicePixelRatio || 1;
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(scale, scale);
+  ctx.font = '11px system-ui';
+  const dated = years.filter(y => /^\d{4}$/.test(y)).sort();
+  if (!dated.length) return;
+  const max = Math.max(...dated.map(y => data.coverage[y].total), 1);
+  const span = (width - 48) / dated.length;
+  for (const tick of [0, .5, 1]) {
+    const y = 195 - tick * 170;
+    ctx.fillStyle = '#51645b';
+    ctx.fillText(fmt(Math.round(max * tick)), 0, y + 3);
+    ctx.fillStyle = '#d9e2d9';
+    ctx.fillRect(44, y, width - 44, 1);
+  }
+  dated.forEach((year, i) => {
+    const x = 45 + i * span;
+    const row = data.coverage[year];
+    const total = 170 * row.total / max, indexed = 170 * row.indexed / max;
+    ctx.fillStyle = '#27624e';
+    ctx.fillRect(x, 195 - total, span * .78, total);
+    ctx.fillStyle = '#c18b39';
+    ctx.fillRect(x, 195 - indexed, span * .38, indexed);
+    if (i % Math.max(1, Math.ceil(35 / span)) === 0) {
+      ctx.fillStyle = '#51645b';
+      ctx.fillText(year, x, 214);
+    }
+  });
+}
+window.addEventListener('resize', drawTrend);
+drawTrend();
+for (const year of ['All years', ...years]) get('year').add(new Option(year, year));
+
+function draw(list, rows, maximum, denominator, display = null) {
+  list.replaceChildren();
+  if (!rows.length) {
+    const item = document.createElement('li');
+    item.textContent = 'No matching labels.';
+    list.append(item);
+  }
+  for (const [label, count] of rows) {
+    const item = document.createElement('li');
+    item.className = 'row';
+    const line = document.createElement('div');
+    line.className = 'numbers';
+    for (const value of [label, display ? display(label, count) : fmt(count) + ' · ' + percent(count, denominator)]) {
+      const span = document.createElement('span');
+      span.textContent = value;
+      line.append(span);
+    }
+    const bar = document.createElement('progress');
+    bar.max = Math.max(1, typeof maximum === 'function' ? maximum(label) : maximum);
+    bar.value = count;
+    bar.setAttribute('aria-label', label);
+    item.append(line, bar);
+    list.append(item);
+  }
+}
+let selectedMonth = null;
+const monthNames = Array.from({length:12}, (_, i) =>
+  new Date(2020, i, 1).toLocaleString(undefined, {month:'short'}));
+function heatmap() {
+  const measure = get('measure').value;
+  const year = get('year').value;
+  const displayedYears = year === 'All years' ? years.filter(y => /^\d{4}$/.test(y)) : (/^\d{4}$/.test(year) ? [year] : []);
+  const grid = get('heatmap');
+  grid.replaceChildren();
+  const max = Math.max(1, ...Object.entries(data.months)
+    .filter(([m]) => year === 'All years' || m.startsWith(year + '-'))
+    .map(([, counts]) => counts[measure]));
+  get('timeline-note').textContent = displayedYears.length
+    ? 'Darker months contain more photos. Select a month to filter the panels. ' + (selectedMonth ? 'Selected: ' + selectedMonth + '.' : '')
+    : 'No dated months in this selection.';
+  if (!displayedYears.length) return;
+  for (const name of ['', ...monthNames]) {
+    const cell = document.createElement('span');
+    cell.className = 'month-label';
+    cell.textContent = name;
+    grid.append(cell);
+  }
+  for (const y of displayedYears) {
+    const label = document.createElement('span');
+    label.textContent = y;
+    grid.append(label);
+    monthNames.forEach((name, i) => {
+      const key = y + '-' + String(i + 1).padStart(2, '0');
+      const count = data.months[key]?.[measure] || 0;
+      const shade = Math.sqrt(count / max);
+      const button = document.createElement('button');
+      button.textContent = count ? fmt(count) : '·';
+      button.disabled = !data.months[key];
+      button.style.setProperty('--fill', count ? 'hsl(151 36% ' + (94 - 65 * shade) + '%)' : '#f5f6f3');
+      button.style.setProperty('--fg', shade > .64 ? '#fff' : '#24352d');
+      button.title = name + ' ' + y + ' · ' + fmt(count) + ' photos';
+      button.setAttribute('aria-label', button.title);
+      button.setAttribute('aria-pressed', String(selectedMonth === key));
+      button.onclick = () => {
+        selectedMonth = selectedMonth === key ? null : key;
+        render();
+        [...grid.querySelectorAll('button')].find(b => b.title === button.title)?.focus();
+      };
+      grid.append(button);
+    });
+  }
+}
+function render() {
+  const year = selectedMonth || get('year').value;
+  const category = get('category').value;
+  const {indexed, total} = (data.months[year] || data.coverage[year]);
+  const group = data.groups[year] || {};
+  get('summary').textContent = fmt(indexed) + ' of ' + fmt(total) + ' photos have current AI metadata (' + percent(indexed, total) + ').';
+  get('keyword-title').textContent = category;
+  const themes = group.Themes || [];
+  const keywords = (group[category] || []).filter(([term]) => term.includes(get('query').value.trim().toLowerCase()));
+  draw(get('themes'), themes, themes[0]?.[1] || 1, indexed);
+  draw(get('keywords'), keywords.slice(0, 20), keywords[0]?.[1] || 1, indexed);
+  const people = (group['Named people'] || []).filter(([name]) =>
+    name.toLowerCase().includes(get('person-query').value.trim().toLowerCase()));
+  draw(get('named-people'), people.slice(0, 25), people[0]?.[1] || 1, total,
+    (_, count) => fmt(count) + ' photos');
+  const subjects = group[get('subject').value] || [];
+  draw(get('subjects'), subjects.slice(0, 12), subjects[0]?.[1] || 1, indexed);
+  const flags = group[get('quality').value] || [];
+  draw(get('quality-list'), flags, indexed, indexed);
+  const clean = group['Quality summary']?.[0]?.[1] || 0;
+  get('quality-summary').textContent = fmt(clean) + ' photos (' + percent(clean, indexed) + ') had no blur, exposure, or obstruction issue flagged. These flags measure technical issues; “Top Photos” uses a separate visual review.';
+  heatmap();
+}
+draw(get('coverage'), years.map(y => [y, data.coverage[y].indexed]), y => data.coverage[y].total, 0,
+  (y, count) => fmt(count) + ' / ' + fmt(data.coverage[y].total) + ' · ' + percent(count, data.coverage[y].total));
+get('snapshot').textContent = 'Snapshot generated ' + new Date(data.generated).toLocaleString() + '.';
+get('year').addEventListener('change', () => { selectedMonth = null; render(); });
+for (const id of ['category', 'query', 'measure', 'subject', 'quality', 'person-query']) get(id).addEventListener('input', render);
+render();
+</script>

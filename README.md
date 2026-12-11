@@ -54,6 +54,26 @@ The app builds an initial snapshot from the newest available indexed month autom
 
 The script/folder retain their prototype names for compatibility; the viewer supports other indexed months. A sparse or partially indexed month shows its successfully saved, current photos only.
 
+## Edit the best photos for print
+
+On macOS, install RawTherapee with its `rawtherapee-cli` on PATH, Node.js, and the Photo Signal Python runtime. Install the crop dependency once from the checkout:
+
+```sh
+npm ci --prefix tools/print
+```
+
+Edit the ten highest-ranked photos from an existing Best of the Year gallery:
+
+```sh
+"$HOME/Library/Application Support/PhotoSignal/benchmark-venv/bin/python" scripts/prepare_print.py \
+  --year 2026 --limit 10 --auto --output build/print-auto-2026-top10
+open build/print-auto-2026-top10
+```
+
+To rank and edit in one run, add `--prepare-prints <new-folder>` to `scripts/rank_yearly_photos.py` with `--year`, the desired ranking options, and `--limit`. Add `--month 7` to rank only July photos. For a score-based batch, use `--min-score 65 --no-variety` and a high enough `--limit`. This keeps score order, removes matching catalog hashes and visually similar copies, and omits the day and scene variety caps. For an existing gallery saved outside the default `profile/best-of-<year>.html` location, pass `--gallery <file>` to the print command.
+
+The pipeline reads the current full-resolution version from Apple Photos and may retrieve iCloud-backed assets through Photos. It proposes a face-aware 8×10 crop and uses image measurements to tune RawTherapee exposure, shadows, highlights, color, and sharpening. It can apply mild noise reduction on darker photos. The output folder contains only the edited sRGB JPEGs at native crop resolution, with filenames in rank order. When an 8×10 crop would cut a detected face, the print export fits the full frame on a white border at native pixel density. Add `--proof` to generate a comparison page with both versions and an edit manifest instead. To use your own per-rank RawTherapee settings, pass `--edits <file>` in place of `--auto`.
+
 ## AI and privacy
 
 Photos, previews, imported names, locations, captions and search data are private local files. **Do not commit runtime data.** Fireworks indexing sends a rendered small preview and classification prompt. Apple People fields and GPS are not sent by the indexer. Photos can themselves contain identifying information or text.

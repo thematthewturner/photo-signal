@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Photo Signal · Blind ranking review</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f7f1;color:#24352d;font:16px system-ui,sans-serif}main{max-width:1020px;margin:auto;padding:24px}
+h1{font:clamp(2rem,5vw,3.4rem) Georgia,serif}button,select,input{font:inherit}button,select{padding:8px;border:1px solid #bbc9c0;border-radius:7px;background:white;color:inherit}button{cursor:pointer}
+.review,.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr));gap:18px}img{display:block;width:100%;max-height:58vh;object-fit:contain;background:#e5ebe3;border-radius:10px}
+fieldset{border:1px solid #ccd7cf;border-radius:9px;margin-bottom:12px;padding:10px}label{display:block;margin:8px 0}nav{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}progress{width:100%;accent-color:#27624e}table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:9px;border-bottom:1px solid #ccd7cf}#results{overflow:auto}.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(105px,1fr));gap:8px}.gallery img{aspect-ratio:1;object-fit:contain}
+</style>
+<main>
+<h1>What makes a keeper?</h1>
+<p id="status" role="status"></p><progress id="progress" aria-label="Review progress"></progress>
+<nav><button id="prev">Previous</button><button id="next">Next</button><button id="unrated">Next unrated</button><button id="export">Export ratings JSON</button><label>Restore ratings <input id="import" type="file" accept=".json"></label></nav>
+<section id="review"></section><section id="results" hidden></section>
+</main>
+<script id="data" type="application/json">__REVIEW_DATA__</script>
+<script>
+const data=JSON.parse(document.getElementById('data').textContent), photos=data.photos, pairs=data.pairs;
+const get=id=>document.getElementById(id), key='photosignal-review-'+data.version;
+const names=['Current Top 25 score','Technical','Warmth proxy','Significance proxy','Yearbook blend'];
+const fields={technical:['Technical quality','Weak','Usable','Excellent'],warmth:['Warmth or visual appeal','Low','Medium','High'],significance:['Personal significance','Low','Medium','High','Can’t tell'],keeper:['Include in the yearbook?','No','Maybe','Yes']};
+let ratings={photos:{},pairs:{}}, index=0;
+try { const saved=JSON.parse(localStorage.getItem(key)); if(saved) ratings=saved; } catch {}
+const complete=p=>Object.keys(fields).every(k=>ratings.photos[p.id]?.[k]);
+const done=i=>i<photos.length?complete(photos[i]):Boolean(ratings.pairs[i-photos.length]);
+const length=photos.length+pairs.length;
+function el(tag,text){const n=document.createElement(tag);if(text)n.textContent=text;return n;}
+function save(){try{localStorage.setItem(key,JSON.stringify(ratings));}catch{get('status').textContent+=' · Export to save your progress.';}}
+function picture(p){const img=el('img');img.src=p.image;img.alt='Photo for blind review';return img;}
+function render(){
+ const count=Array.from({length},(_,i)=>i).filter(done).length;
+ get('status').textContent=count+' of '+length+' reviews complete · '+(index<photos.length?'Photo '+(index+1)+' of '+photos.length:'Frame comparison '+(index-photos.length+1)+' of '+pairs.length);
+ get('progress').max=length;get('progress').value=count;
+ get('prev').disabled=index===0;get('next').disabled=index===length-1;
+ const review=get('review');review.replaceChildren();
+ if(index<photos.length){
+  const p=photos[index], box=el('div'), form=el('div');box.className='review';
+  for(const [k,[title,...options]] of Object.entries(fields)){
+   const field=el('fieldset');field.append(el('legend',title));
+   for(const value of options){
+    const label=el('label'), input=el('input');input.type='radio';input.name=k;input.checked=ratings.photos[p.id]?.[k]===value;
+    input.onchange=()=>{(ratings.photos[p.id]??={})[k]=value;render();save();};
+    label.append(input,' '+value);field.append(label);
+   }
+   form.append(field);
+  }
+  const label=el('label'), must=el('input');must.type='checkbox';must.checked=Boolean(ratings.photos[p.id]?.must);
+  must.onchange=()=>{(ratings.photos[p.id]??={}).must=must.checked;save();};label.append(must,' Include regardless of quality');form.append(label);
+  box.append(picture(p),form);review.append(box);
+ }else{
+  const pair=pairs[index-photos.length], box=el('div');box.className='pair';
+  review.append(el('h2','Which frame would you keep?'));
+  pair.forEach((id,i)=>{const item=el('div');item.append(picture(photos.find(p=>p.id===id)),el('p',i===0?'Left':'Right'));box.append(item);});
+  review.append(box);
+  for(const [value,title] of [[pair[0],'Left'],[pair[1],'Right'],['tie','Tie']]){
+   const btn=el('button',title+(ratings.pairs[index-photos.length]===value?' ✓':''));
+   btn.onclick=()=>{ratings.pairs[index-photos.length]=value;render();save();};review.append(btn,' ');
+  }
+ }
+ const results=get('results');results.hidden=count!==length;
+ if(!results.hidden) compare(results);
+}
+function compare(results){
+ results.replaceChildren(el('h2','How the methods did'));
+ const t=el('table'), header=el('tr');
+ for(const s of ['Method','Keepers in top 10 per year','Preferred frame matched'])header.append(el('th',s));t.append(header);
+ names.forEach((name,m)=>{
+  const top=['2025','2026'].flatMap(y=>photos.filter(p=>p.year===y).sort((a,b)=>b.scores[m]-a.scores[m]).slice(0,10));
+  const yes=top.filter(p=>ratings.photos[p.id].keeper==='Yes'||ratings.photos[p.id].must).length;
+  let wins=0,decided=0;
+  pairs.forEach((pair,i)=>{const vote=ratings.pairs[i];if(vote==='tie')return;decided++;
+   const [a,b]=pair.map(id=>photos.find(p=>p.id===id));
+   if(a.scores[m]!==b.scores[m]&&vote===(a.scores[m]>b.scores[m]?a.id:b.id))wins++;
+  });
+  const tr=el('tr');for(const value of [name,yes+' / '+top.length,wins+' / '+decided])tr.append(el('td',value));t.append(tr);
+ });
+ results.append(t,el('p','Warmth and significance use existing caption cues and catalog metadata in this first round. Your ratings can guide a later visual scoring pass.'));
+}
+get('prev').onclick=()=>{index--;render();};get('next').onclick=()=>{index++;render();};
+get('unrated').onclick=()=>{const next=Array.from({length},(_,i)=>(i+index+1)%length).find(i=>!done(i));if(next!==undefined){index=next;render();}};
+get('export').onclick=()=>{const a=el('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({version:data.version,ratings},null,2)],{type:'application/json'}));a.download='photo-signal-ratings.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);};
+get('import').onchange=async e=>{try{const input=JSON.parse(await e.target.files[0].text());if(input.version!==data.version||!input.ratings?.photos||!input.ratings?.pairs)throw Error();ratings=input.ratings;render();save();}catch{alert('Choose a ratings export for this review.');}};
+render();
+</script>
+</html>

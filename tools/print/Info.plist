@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.photosignal.print-sources</string>
+<key>CFBundleName</key><string>Photo Signal Print</string>
+<key>NSPhotoLibraryUsageDescription</key><string>Read selected ranked photos at full resolution to prepare print proofs.</string>
+</dict></plist>

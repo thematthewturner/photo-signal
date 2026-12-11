@@ -7,6 +7,7 @@ final class HistoryIndexer: NSObject {
     private var item: NSStatusItem!
     private var timer: Timer?
     private var worker: Process?
+    private let requestConcurrency = 24
     private var busy = false
     private var processLock: Int32 = -1
     private var ownsProcessLock = false
@@ -159,7 +160,7 @@ final class HistoryIndexer: NSObject {
         if progressBar.isIndeterminate { progressBar.startAnimation(nil) } else { progressBar.stopAnimation(nil) }
         progressBar.doubleValue = total > 0 ? ((c["success"] as? NSNumber)?.doubleValue ?? 0) / total : 0
         let completed=state["completed_months"] as? [String] ?? [],gaps=state["gaps"] as? [String] ?? []
-        text.string="PHOTO SIGNAL INDEXER\n\n\(title.title)\n\(counts.title)\n\(usage.title)\n\n\(state["message"] as? String ?? "")\n\nInput tokens: \(input) · Output tokens: \(output)\nCompleted months: \(completed.count)\nMonths with gaps: \(gaps.joined(separator:", "))\n\n100 new requests per batch · concurrency 1 · $35 cumulative indexing cap\nMissing previews download from iCloud. Rendered 768px previews go to Fireworks. Names, dates and GPS stay local. Videos excluded.\n\nClose this window to continue from the menu bar. Pause persists across restarts. Quit drains active requests. Watching checks every 15 minutes while awake. Login startup can be installed separately.\n\nSaved monthly telemetry:\n" + (String(data:(try? JSONSerialization.data(withJSONObject:progress,options:[.prettyPrinted,.sortedKeys])) ?? Data(),encoding:.utf8) ?? "—")
+        text.string="PHOTO SIGNAL INDEXER\n\n\(title.title)\n\(counts.title)\n\(usage.title)\n\n\(state["message"] as? String ?? "")\n\nInput tokens: \(input) · Output tokens: \(output)\nCompleted months: \(completed.count)\nMonths with gaps: \(gaps.joined(separator:", "))\n\n100 new requests per batch · up to \(requestConcurrency) concurrent requests · $35 cumulative indexing cap\nMissing previews download from iCloud. Rendered 768px previews go to Fireworks. Names, dates and GPS stay local. Videos excluded.\n\nClose this window to continue from the menu bar. Pause persists across restarts. Quit drains active requests. Watching checks every 15 minutes while awake. Login startup can be installed separately.\n\nSaved monthly telemetry:\n" + (String(data:(try? JSONSerialization.data(withJSONObject:progress,options:[.prettyPrinted,.sortedKeys])) ?? Data(),encoding:.utf8) ?? "—")
     }
     private func run() throws {
         set("scanning","Reading photo dates to prepare the remaining months…")
@@ -176,6 +177,8 @@ final class HistoryIndexer: NSObject {
         let earliest = backfill ? (state["backfill_start_year"] as? String ?? "2025") + "-01" : recentFloor
         let months=byMonth.keys.filter{$0>=earliest}.sorted(by:>);state["earliest_month"]=earliest;state["total_months"]=months.count;state["eligible_photos"]=months.reduce(0){$0+(byMonth[$1]?.count ?? 0)};save()
         var fingerprints = state["month_fingerprints"] as? [String: String] ?? [:]
+        var concurrency = requestConcurrency
+        var networkRetries = 0
         for month in months {
             let ordered = byMonth[month]!.sorted { $0.localIdentifier < $1.localIdentifier }
             let signature = ordered.map { $0.localIdentifier + "|" + String(($0.modificationDate ?? .distantPast).timeIntervalSince1970) + "|" + String($0.isFavorite) }.joined(separator: "\n")
@@ -188,11 +191,31 @@ final class HistoryIndexer: NSObject {
             if !SandboxExport.recoverMissing(month:month,base:source,progress:{note in self.set("downloading",note)},shouldStop:{self.stopped()}) {if stopped(){break};throw NSError(domain:"PhotoSignal",code:1,userInfo:[NSLocalizedDescriptionKey:"iCloud recovery failed for \(month). See checkpoint files."])}
             if stopped(){break}
             repeat {
-                set("indexing","\(month): processing the next batch of up to 100 photos. One request at a time.")
+                set("indexing","\(month): processing the next batch of up to 100 photos. Up to \(concurrency) requests at a time.")
                 try checkSpace()
-                let phase=try launch(month)
+                let result = try launch(month, concurrency: concurrency)
+                let phase = result["phase"] as? String ?? "attention"
                 if stopped(){break}
-                if phase=="batch_complete" {continue}
+                if phase == "attention_required",
+                   result["recoverable_network_pause"] as? Bool == true,
+                   networkRetries < 3 {
+                    networkRetries += 1
+                    concurrency = max(1, concurrency / 2)
+                    let delay = 30 * (1 << (networkRetries - 1))
+                    set("retrying", "\(month): network errors. Resuming in \(delay)s with up to \(concurrency) requests.")
+                    for _ in 0..<delay {
+                        if stopped() { break }
+                        Thread.sleep(forTimeInterval: 1)
+                    }
+                    continue
+                }
+                if ["batch_complete", "complete", "complete_with_gaps"].contains(phase),
+                   result["batch_errors"] as? Int == 0,
+                   (result["batch_new_requests"] as? Int ?? 0) > 0 {
+                    networkRetries = 0
+                    concurrency = min(requestConcurrency, concurrency + 4)
+                }
+                if phase == "batch_complete" { continue }
                 if phase=="complete" || phase=="complete_with_gaps" {fingerprints[month] = fingerprint;state["month_fingerprints"] = fingerprints;done.insert(month);if phase=="complete_with_gaps"{gaps.insert(month)};state["completed_months"]=done.sorted();state["gaps"]=gaps.sorted();save();break}
                 mode = "paused"; persistSettings();set(phase,"Paused at \(month): \(phase). Repeated errors or a budget limit need review. Choose Resume history to continue; uncertain photos are skipped.");return
             } while !stopped()
@@ -200,16 +223,16 @@ final class HistoryIndexer: NSObject {
         if !stopped(), backfill { backfill = false; persistSettings() }
         set(stopped() ? "paused":"watching",stopped() ? "Checkpoint saved. Resume skips completed work.":"Up to date for the requested range. Watching recent photos every 15 minutes. Videos excluded.")
     }
-    private func launch(_ month:String) throws -> String {
+    private func launch(_ month: String, concurrency: Int) throws -> [String: Any] {
         let path=base.appendingPathComponent("cloud-index/\(month)");try FileManager.default.createDirectory(at:path,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
         let log=path.appendingPathComponent("history-worker.log");if !FileManager.default.fileExists(atPath:log.path){FileManager.default.createFile(atPath:log.path,contents:nil)}
         let handle=try FileHandle(forWritingTo:log);defer{try? handle.close()};try handle.seekToEnd()
-        let p=Process();p.executableURL=base.appendingPathComponent("benchmark-venv/bin/python");p.arguments=[Bundle.main.url(forResource:"cloud_index",withExtension:"py")!.path,"--month",month,"--budget","35","--global-budget","35","--max-new","100","--concurrency","1"];p.qualityOfService = .utility;p.standardOutput=handle;p.standardError=handle
+        let p=Process();p.executableURL=base.appendingPathComponent("benchmark-venv/bin/python");p.arguments=[Bundle.main.url(forResource:"cloud_index",withExtension:"py")!.path,"--month",month,"--budget","35","--global-budget","35","--max-new","100","--concurrency",String(concurrency)];p.qualityOfService = .utility;p.standardOutput=handle;p.standardError=handle
         try p.run();worker=p
         while p.isRunning {if stopped(){try? Data().write(to:path.appendingPathComponent("pause"))};Thread.sleep(forTimeInterval:1)}
         p.waitUntilExit();worker=nil
         if p.terminationStatus != 0 {throw NSError(domain:"PhotoSignal",code:2,userInfo:[NSLocalizedDescriptionKey:"Worker stopped for \(month). Inspect history-worker.log; no automatic retry."])}
-        return object(path.appendingPathComponent("progress.json"))["phase"] as? String ?? "attention"
+        return object(path.appendingPathComponent("progress.json"))
     }
     private func scaled(_ cg:CGImage)->CGImage? {let scale=min(1,768.0/Double(max(cg.width,cg.height)));let w=max(1,Int(Double(cg.width)*scale)),h=max(1,Int(Double(cg.height)*scale));guard let context=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else{return nil};context.interpolationQuality = .high;context.draw(cg,in:CGRect(x:0,y:0,width:w,height:h));return context.makeImage()}
     private func checkSpace() throws {let a=try FileManager.default.attributesOfFileSystem(forPath:base.path);if (a[.systemFreeSize] as? NSNumber)?.int64Value ?? 0 < 2_147_483_648 {throw NSError(domain:"PhotoSignal.Space",code:1,userInfo:[NSLocalizedDescriptionKey:"Paused: less than 2 GB free disk space. Free space, then Resume; existing work is saved."])}}

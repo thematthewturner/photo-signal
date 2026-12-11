@@ -320,6 +320,9 @@ def run(month, budget, concurrency, retry_failed=False, max_new=None, global_bud
         for job in db.execute("SELECT * FROM jobs WHERE active=1 AND status='success'").fetchall(): import_result(cat, job, json.loads(job['classification_json']), ph)
         pause_reason = None
         consecutive_ambiguous = 0
+        consecutive_transient = 0
+        batch_errors = 0
+        recoverable = False
         with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
             futures = {}
             while True:
@@ -365,11 +368,20 @@ def run(month, budget, concurrency, retry_failed=False, max_new=None, global_bud
                     # Quarantine uncertain billing; never retry it automatically.
                     # A broken connection must not strand unrelated queued photos.
                     consecutive_ambiguous = consecutive_ambiguous + 1 if result['ambiguous'] else 0
-                    if consecutive_ambiguous >= 5: pause_reason = 'attention_required'
+                    transient = result['error'] in (
+                        'URLError', 'TimeoutError', 'ConnectionResetError',
+                        'RemoteDisconnected', 'HTTP 429', 'HTTP 500', 'HTTP 502',
+                        'HTTP 503', 'HTTP 504',
+                    )
+                    consecutive_transient = consecutive_transient + 1 if transient else 0
+                    batch_errors += status != 'success'
+                    if consecutive_ambiguous >= 5 and pause_reason in (None, 'batch_complete'):
+                        pause_reason = 'attention_required'
+                        recoverable = consecutive_transient >= 5
                     print(job['sample_id'] + ': ' + status, flush=True)
         counts = {r[0]: r[1] for r in db.execute('SELECT status,count(*) FROM jobs WHERE active=1 GROUP BY status')}
         final = pause_reason or ('complete_with_gaps' if state['people'].get('status') != 'complete' or any(counts.get(k) for k in ('failed', 'unknown', 'unavailable')) else 'complete')
-        report(phase=final, message='Run saved. Resume skips completed photos.' if pause_reason else month+' pass finished. All results and usage are saved locally.')
+        report(phase=final, recoverable_network_pause=recoverable, batch_errors=batch_errors, message='Run saved. Resume skips completed photos.' if pause_reason else month+' pass finished. All results and usage are saved locally.')
     except Exception as exc:
         report(phase='failed', message=type(exc).__name__ + ': ' + str(exc)[:300]); raise
     finally:
@@ -383,7 +395,7 @@ def main():
     p.add_argument('--concurrency', type=int, default=2); p.add_argument('--retry-failed', action='store_true'); p.add_argument('--people-worker', action='store_true')
     a = p.parse_args()
     if (a.max_new is not None and a.max_new<1) or (a.global_budget is not None and a.global_budget<=0): p.error('Positive batch size and global budget required')
-    if a.budget <= 0 or a.concurrency not in (1, 2, 3, 4): p.error('Positive budget and concurrency 1–4 required')
+    if a.budget <= 0 or not 1 <= a.concurrency <= 24: p.error('Positive budget and concurrency 1–24 required')
     def stop(*_):
         global STOP
         STOP = True

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Photo Signal · 8×10 print comparison</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; background: #191a18; color: #f4f2eb; font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 2160px; margin: auto; padding: 20px clamp(8px, 2vw, 36px); }
+header, section { border-bottom: 1px solid #545651; padding: 16px 0 28px; }
+h1 { font: normal clamp(32px, 5vw, 64px)/1.1 Georgia, serif; margin: 0; }
+h2 { font-size: 20px; margin: 0; }
+p { color: #cccfc6; margin: 6px 0 12px; }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(4px, 1vw, 16px); }
+figure { margin: 0; }
+figcaption { padding: 6px 0; font-weight: 600; }
+.grid img { width: 100%; height: auto; display: block; background: #242622; }
+.grid a { display: block; cursor: zoom-in; }
+label, input, summary { cursor: pointer; }
+input { accent-color: #abd1aa; }
+.actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 16px; margin-top: 12px; }
+.save { display: inline-block; color: #142015; background: #abd1aa; padding: 8px 14px; text-decoration: none; border-radius: 4px; }
+details img { display: block; width: min(100%, 460px); margin-top: 8px; }
+</style>
+</head>
+<body>
+<main>
+<header><h1>8×10 print comparison</h1><p>Both versions use the same crop. Click either image to inspect it at full resolution.</p></header>
+__CARDS__
+</main>
+<script>
+document.addEventListener("change", event => {
+  if (event.target.matches("input:checked")) {
+    event.target.closest("section").querySelector("a.save").href = event.target.value;
+  }
+});
+</script>
+</body>
+</html>

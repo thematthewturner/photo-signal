@@ -1,0 +1,112 @@
+{
+  "001": {
+    "note": "Lift the backlit faces, soften the bright sky and temper the cyan cast while keeping the water blue.",
+    "exposure": 0.16,
+    "highlights": 18,
+    "shadows": 24,
+    "contrast": 1,
+    "red": 0.514,
+    "blue": 0.49,
+    "denoise": false,
+    "sharpen": 80
+  },
+  "002": {
+    "note": "Hold detail in the pale dresses, open the indoor shadows and ease the yellow cast on skin. Apply mild noise reduction for the indoor shot.",
+    "exposure": -0.06,
+    "highlights": 20,
+    "shadows": 17,
+    "contrast": 2,
+    "red": 0.494,
+    "blue": 0.511,
+    "denoise": true,
+    "sharpen": 60
+  },
+  "003": {
+    "note": "Add separation to the flat coastal light, soften the brightest areas and warm the midtones slightly while keeping the fog.",
+    "exposure": 0.04,
+    "highlights": 9,
+    "shadows": 7,
+    "contrast": 8,
+    "red": 0.511,
+    "blue": 0.492,
+    "denoise": false,
+    "sharpen": 85
+  },
+  "004": {
+    "note": "Open the shadows on the group and soften harsh sun on the patio while retaining depth in the greenery.",
+    "exposure": 0.1,
+    "highlights": 19,
+    "shadows": 23,
+    "contrast": 2,
+    "red": 0.505,
+    "blue": 0.495,
+    "denoise": false,
+    "sharpen": 77
+  },
+  "005": {
+    "note": "Lift the people beneath the sphere and hold the bright sky and metal detail.",
+    "exposure": 0.08,
+    "highlights": 20,
+    "shadows": 24,
+    "contrast": 2,
+    "red": 0.509,
+    "blue": 0.493,
+    "denoise": false,
+    "sharpen": 88
+  },
+  "006": {
+    "note": "Bring back depth in the hazy street scene and open shadows around the group.",
+    "exposure": 0.06,
+    "highlights": 15,
+    "shadows": 17,
+    "contrast": 9,
+    "red": 0.504,
+    "blue": 0.497,
+    "denoise": false,
+    "sharpen": 79
+  },
+  "007": {
+    "note": "Lift the faces in the warm room, ease the red cast and reduce indoor noise.",
+    "exposure": 0.2,
+    "highlights": 12,
+    "shadows": 24,
+    "contrast": 3,
+    "red": 0.491,
+    "blue": 0.512,
+    "denoise": true,
+    "sharpen": 59
+  },
+  "008": {
+    "note": "Soften harsh sun on skin and keep detail in the bright blue sleeve.",
+    "exposure": -0.09,
+    "highlights": 28,
+    "shadows": 11,
+    "contrast": 1,
+    "red": 0.496,
+    "blue": 0.505,
+    "denoise": false,
+    "sharpen": 66
+  },
+  "009": {
+    "note": "Open the dim portrait, soften bright skin highlights and lightly reduce indoor noise.",
+    "exposure": 0.17,
+    "highlights": 13,
+    "shadows": 14,
+    "contrast": 1,
+    "red": 0.506,
+    "blue": 0.496,
+    "denoise": true,
+    "sharpen": 57
+  },
+  "010": {
+    "note": "Hold texture in the clouds and pale outfits while lifting the group beneath the castle.",
+    "exposure": 0.1,
+    "highlights": 21,
+    "shadows": 20,
+    "contrast": 3,
+    "red": 0.508,
+    "blue": 0.495,
+    "denoise": false,
+    "sharpen": 81
+  }
+}

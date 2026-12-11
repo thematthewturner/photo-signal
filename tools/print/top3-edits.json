@@ -1,0 +1,5 @@
+{
+  "001": {"note": "Lift the backlit faces, soften the bright sky and temper the cyan cast while keeping the water blue.", "exposure": 0.16, "highlights": 18, "shadows": 24, "contrast": 1, "red": 0.514, "blue": 0.490, "denoise": false, "sharpen": 80},
+  "002": {"note": "Hold detail in the pale dresses, open the indoor shadows and ease the yellow cast on skin. Apply mild noise reduction for the indoor shot.", "exposure": -0.06, "highlights": 20, "shadows": 17, "contrast": 2, "red": 0.494, "blue": 0.511, "denoise": true, "sharpen": 60},
+  "003": {"note": "Add separation to the flat coastal light, soften the brightest areas and warm the midtones slightly while keeping the fog.", "exposure": 0.04, "highlights": 9, "shadows": 7, "contrast": 8, "red": 0.511, "blue": 0.492, "denoise": false, "sharpen": 85}
+}

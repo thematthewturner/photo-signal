@@ -1,0 +1,21 @@
+[
+  {
+    "title": "Beach portrait · Dramatic sky",
+    "note": "A graduated filter darkens the sky while lifted shadows keep detail in the backlit subjects.",
+    "exposure": 0.15, "contrast": 5, "highlights": 14, "shadows": 32, "red": 0.518, "blue": 0.489, "denoise": false, "sharpen": 80,
+    "tools": {"Gradient": {"Enabled": "true", "Degree": 0, "Feather": 35, "Strength": 0.8, "CenterX": 0, "CenterY": -49}}
+  },
+  {
+    "title": "Indoor group · Soft portrait",
+    "note": "A gentler tone curve softens the stage lighting. Color curves ease the yellow cast on skin while the purple lights stay visible.",
+    "exposure": 0.08, "contrast": -5, "highlights": 25, "shadows": 22, "red": 0.486, "blue": 0.518, "denoise": true, "sharpen": 45,
+    "tools": {"Exposure": {"CurveMode": "FilmLike", "Curve": "1;0;0.022;0.25;0.275;0.68;0.695;1;0.973;"}}
+  },
+  {
+    "title": "Foggy coast · Fine-art monochrome",
+    "note": "A custom black-and-white mix separates the people from the surf, with deeper blacks and soft highlights that keep the fog visible.",
+    "exposure": 0.05, "contrast": 9, "highlights": 12, "shadows": 9, "red": 0.5, "blue": 0.5, "denoise": false, "sharpen": 72,
+    "tools": {"Black & White": {"Enabled": "true", "Method": "ChannelMixer", "Setting": "RGB-Rel", "MixerRed": 43, "MixerGreen": 42, "MixerBlue": 15},
+              "Exposure": {"CurveMode": "FilmLike", "Curve": "1;0;0.005;0.22;0.18;0.6;0.635;1;0.98;"}}
+  }
+]

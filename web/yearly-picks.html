@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Photo Signal · Top photos by year</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f7f1;color:#24352d;font:16px system-ui,sans-serif}
+main{max-width:1280px;margin:auto;padding:clamp(18px,4vw,52px)}
+h1{font:clamp(2.6rem,6vw,4.4rem)/1 Georgia,serif;margin:.3em 0}p{color:#51645b;line-height:1.5}
+a{color:#27624e}select{font:inherit;padding:8px;margin-left:8px}header{margin-bottom:24px}
+#photos{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:18px}
+article{background:#fff;border:1px solid #d9e2d9;border-radius:14px;overflow:hidden}
+.frame{aspect-ratio:4/3;display:grid;place-items:center;background:#e5ebe3;color:#51645b}
+img{display:block;width:100%;height:100%;object-fit:contain;min-height:0;max-height:100%}
+.frame a{width:100%;height:100%;min-height:0}.detail{padding:12px 16px}.detail p{margin:.4em 0}
+small{color:#51645b}details{margin:20px 0}
+</style>
+<main>
+<header>
+<a href="keywords.html">Keywords &amp; themes</a>
+<h1>Top photos by year</h1>
+<label>Capture year<select id="year"></select></label>
+<p id="coverage"></p>
+<details><summary>How photos are ranked</summary>
+<p>Ranks use Apple Photos favorites, AI blur, exposure and obstruction flags, scene labels, and resolution. The selection favors variety across months and scenes, skips identical analyzed previews and near-time frames, and includes at most two photos per day. It considers photos with current AI metadata and excludes screenshots, documents and photos flagged with strong blur or obstruction.</p>
+</details>
+</header>
+<div id="photos"></div>
+</main>
+<dialog id="preview" style="max-width:96vw"><form method="dialog"><button>Close preview</button></form><img alt="" style="max-height:80vh;margin-top:8px"></dialog>
+<script type="application/json" id="data">__YEARLY_PICKS__</script>
+<script>
+const data = JSON.parse(document.querySelector('#data').textContent);
+const year = document.querySelector('#year');
+const gallery = document.querySelector('#photos');
+const coverage = document.querySelector('#coverage');
+const years = Object.keys(data).sort((a, b) => Number(b) - Number(a));
+for (const y of years) year.add(new Option(y + (data[y].photos.length ? '' : ' · no ranked photos'), y));
+year.value = years.find(y => data[y].photos.length) || years[0] || '';
+function element(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+}
+function render() {
+  gallery.replaceChildren();
+  const row = data[year.value];
+  if (!row) { coverage.textContent = 'No dated photos found.'; return; }
+  coverage.textContent = row.photos.length + ' ranked picks · ' + row.indexed.toLocaleString() +
+    ' of ' + row.total.toLocaleString() + ' photos have current AI metadata.';
+  row.photos.forEach((photo, i) => {
+    const card = element('article');
+    const frame = element('div', '', 'frame');
+    if (photo.image) {
+      const link = element('a');
+      link.href = '#';
+      link.addEventListener('click', event => {
+        event.preventDefault();
+        const dialog = document.querySelector('#preview');
+        dialog.querySelector('img').src = photo.image;
+        dialog.querySelector('img').alt = photo.caption || 'Ranked photo';
+        dialog.showModal();
+      });
+      const img = element('img');
+      img.alt = photo.caption || 'Ranked photo';
+      img.loading = 'lazy';
+      img.addEventListener('error', () => frame.replaceChildren(element('span', 'Preview unavailable')));
+      img.src = photo.image;
+      link.append(img);
+      frame.append(link);
+    } else {
+      frame.append(element('span', 'Preview unavailable'));
+    }
+    const detail = element('div', '', 'detail');
+    detail.append(element('strong', '#' + (i + 1) + ' · ' + photo.date),
+      element('p', photo.caption), element('small', photo.reasons.join(' · ')));
+    card.append(frame, detail);
+    gallery.append(card);
+  });
+}
+year.addEventListener('change', render);
+render();
+</script>
