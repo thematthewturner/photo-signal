@@ -87,7 +87,7 @@ Collections remain local. Creating an Apple Photos album requires selecting resu
 - One inference request at a time, 100 new photos per batch.
 - Existing $35 cumulative estimated indexing cap, including earlier spending and unknown-request reservations.
 - At least 2 GB free disk space; videos excluded.
-- Pause persists across relaunch. Quit drains active work; sleep suspends progress.
+- Pause persists across relaunch. After a crash, explicitly resume. Clean Quit preserves watching and drains active work; sleep suspends progress.
 - The viewer's optional AI requests have separate usage logs from the indexing budget.
 - These are local ad-hoc signed builds, not notarized public releases. The indexer needs a logged-in macOS user and Photos permission. It is not a root daemon.
 

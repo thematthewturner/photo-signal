@@ -13,8 +13,9 @@ final class IndexerDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { coordinator.showStatus(); return true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if !coordinator.hasActiveWork { return .terminateNow }
-        coordinator.prepareToQuit { NSApp.reply(toApplicationShouldTerminate: true) }
+        coordinator.prepareToQuit {
+            DispatchQueue.main.async { NSApp.reply(toApplicationShouldTerminate: true) }
+        }
         return .terminateLater
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

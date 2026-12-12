@@ -2,7 +2,7 @@ name: Check products
 on: [push, pull_request]
 jobs:
   check:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -10,4 +10,5 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install 'jsonschema>=4.26,<5' 'Pillow>=11,<13'
       - run: python -m unittest discover -s tests
+      - run: swiftc -swift-version 6 Sources/IndexConsent.swift tests/swift/ConsentChecks.swift -o "$RUNNER_TEMP/consent" && "$RUNNER_TEMP/consent"
       - run: zsh scripts/build-products.sh
