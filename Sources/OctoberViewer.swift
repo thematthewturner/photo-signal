@@ -143,7 +143,7 @@ final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                 var response: [String: Any] = ["ok": false, "mode": "curation", "error": "Visual review unavailable. Your selection is unchanged."]
                 do {
                     let process = Process(), input = Pipe(), output = Pipe()
-                    process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+                    process.executableURL = CatalogScan.base.appendingPathComponent("benchmark-venv/bin/python")
                     process.arguments = [Bundle.main.url(forResource: "curate_photos", withExtension: "py")!.path]
                     process.standardInput = input; process.standardOutput = output; process.standardError = FileHandle.nullDevice
                     try process.run()

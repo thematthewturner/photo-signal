@@ -3,6 +3,7 @@ set -eu
 cd "${0:A:h}/.."
 APP="${PHOTOSIGNAL_BUILD_APP:-$PWD/build/PhotoSignal.app}"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp scripts/preview_payload.py "$APP/Contents/Resources/"
 cp scripts/catalog.py "$APP/Contents/Resources/catalog.py"
 cp scripts/profile_catalog.py "$APP/Contents/Resources/profile_catalog.py"
 cp web/profile.html "$APP/Contents/Resources/profile.html"

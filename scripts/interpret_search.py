@@ -41,6 +41,8 @@ def main():
     req=urllib.request.Request('https://api.fireworks.ai/inference/v1/chat/completions',data=json.dumps(body).encode(),headers={'Authorization':'Bearer '+secret,'Content-Type':'application/json'})
     with urllib.request.urlopen(req,timeout=45) as reply: response=json.load(reply)
     usage=response.get('usage',{}); elapsed=round(time.monotonic()-start,3)
+    folder=Path.home()/'Library/Application Support/PhotoSignal/october-viewer'; folder.mkdir(exist_ok=True)
+    with (folder/'search-usage.jsonl').open('a') as f: f.write(json.dumps({'at':datetime.datetime.now(datetime.timezone.utc).isoformat(),'seconds':elapsed,'usage':usage,'model':MODEL})+'\n')
     parsed=json.loads(response['choices'][0]['message']['content'])
     album_spec=None
     if album:
@@ -52,8 +54,6 @@ def main():
         parsed=parsed['plan']
     plan=validate(parsed)
     result={'ok':True,'query':question,'plan':plan,'seconds':elapsed,'usage':usage,'model':MODEL,'mode':'album' if album else 'search','album':album_spec}
-    folder=Path.home()/'Library/Application Support/PhotoSignal/october-viewer'; folder.mkdir(exist_ok=True)
-    with (folder/'search-usage.jsonl').open('a') as f: f.write(json.dumps({'at':datetime.datetime.now(datetime.timezone.utc).isoformat(),'seconds':elapsed,'usage':usage,'model':MODEL})+'\n')
     print(json.dumps(result))
 if __name__=='__main__':
     try: main()

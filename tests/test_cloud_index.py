@@ -40,8 +40,8 @@ class CloudTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM jobs WHERE active=1').fetchone()[0],2)
             db.close()
 
-    def test_uncertain_request_is_skipped_and_queue_continues(self):
-        for failures, expected_calls, expected_phase in [(1, 7, 'complete_with_gaps'), (5, 5, 'attention_required')]:
+    def test_uncertain_request_pauses_and_explicit_resume_skips_it(self):
+        for failures in (1, 5):
             with self.subTest(failures=failures), tempfile.TemporaryDirectory() as tmp:
                 base=pathlib.Path(tmp); source=base/'sandbox-cache/2024-08'; source.mkdir(parents=True)
                 rows=[]
@@ -55,15 +55,16 @@ class CloudTests(unittest.TestCase):
                 bad=dict(good,classification=None,error='ConnectionResetError',ambiguous=True,input=None,output=None,cost=None)
                 connect=catalog.connect
                 with mock.patch.object(cloud,'BASE',base), mock.patch.object(cloud,'STOP',False), mock.patch.object(cloud.catalog,'connect',side_effect=lambda:connect(base/'catalog')), mock.patch.object(cloud,'refresh_people',return_value={'status':'complete'}), mock.patch.object(cloud.subprocess,'run',return_value=SimpleNamespace(stdout='test')), mock.patch.object(cloud,'request_image',side_effect=[bad]*failures+[good]*7) as request:
-                    cloud.run('2024-08',2,1)
-                    self.assertEqual(request.call_count,expected_calls)
-                    result=json.loads((base/'cloud-index/2024-08/progress.json').read_text())
-                    self.assertEqual(result['phase'],expected_phase)
-                    self.assertEqual(result['counts']['unknown'],failures)
-                    self.assertGreaterEqual(result['reserved_usd'],failures*cloud.RESERVE)
-                    if failures==1:
+                    for count in range(1, failures + 1):
                         cloud.run('2024-08',2,1)
-                        self.assertEqual(request.call_count,7, 'Resume must not repeat uncertain or successful requests')
+                        self.assertEqual(request.call_count, count)
+                        result=json.loads((base/'cloud-index/2024-08/progress.json').read_text())
+                        self.assertEqual(result['phase'], 'attention_required')
+                        self.assertEqual(result['counts']['unknown'], count)
+                        self.assertAlmostEqual(result['reserved_usd'], count * cloud.RESERVE)
+                    cloud.run('2024-08',2,1)
+                    self.assertEqual(request.call_count,7)
+                    self.assertEqual(len({call.args[0]['asset_id'] for call in request.call_args_list}),7)
 
     def test_queue_upgrade_preserves_completed_checkpoint(self):
         with tempfile.TemporaryDirectory() as tmp:
