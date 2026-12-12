@@ -236,6 +236,10 @@ package final class IndexLedger {
         }
     }
 
+    func requiresReview(_ input: IndexInput) -> Bool {
+        quarantinedAssets.contains(input.asset) || quarantinedHashes.contains(input.preview)
+    }
+
     package func reserve(_ input: IndexInput, authorized: () -> Bool) throws -> Int64 {
         guard !interrupted, !failed else { throw IndexIssue.interrupted }
         guard active == nil else { throw IndexIssue.busy }

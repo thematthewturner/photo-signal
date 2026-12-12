@@ -1,0 +1,57 @@
+import Foundation
+import PhotoSignalCore
+import CryptoKit
+
+func checkBatch(root: URL) async throws {
+    let month = "2000-01"
+    let cache = root.appendingPathComponent("sandbox-cache/" + month)
+    let image = cache.appendingPathComponent("images-768/unit.jpg")
+    let run = root.appendingPathComponent("cloud-index/" + month)
+    try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: image.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let bytes = try fixtureJPEG()
+    try bytes.write(to: image)
+    let service = try OfflineService(response: fixtureResponse(syntheticClassification))
+    let contract = try fixtureContract()
+    func prepare(favorite: Bool, version: String = "revision") throws {
+        let row: [String:Any] = ["asset_id":"PRIVATE-ID","sample_id":"unit","width":16,"height":8,
+                                 "modified_at":version,"created_at":"2000-01-01","favorite":favorite,
+                                 "files":["768":"images-768/unit.jpg"]]
+        let manifest = try JSONSerialization.data(withJSONObject: row)
+        try manifest.write(to: cache.appendingPathComponent("manifest.jsonl"))
+        let hash = SHA256.hash(data: manifest).map { String(format:"%02x", $0) }.joined()
+        let people: [String:Any] = ["status":"complete","manifest_sha256":hash,
+                                    "associations":["PRIVATE-ID":["PRIVATE-LABEL"]]]
+        try JSONSerialization.data(withJSONObject: people).write(to: run.appendingPathComponent("apple-people.json"))
+    }
+    func index(_ active: Bool) async throws -> BatchPhase {
+        try await NativeIndex.run(base: root, month: month, contract: contract, transport: service, authorized: { active })
+    }
+    try prepare(favorite: false)
+    let paused = try await index(false)
+    let calls = await service.calls
+    precondition(paused == .paused && calls == 0)
+    let finished = try await index(true)
+    precondition(finished == .complete)
+    let library = Library(base: root)
+    let rows = try library.page(month: month, query: "frame", favorites: false)
+    precondition(rows.count == 1 && !rows[0].favorite)
+    try prepare(favorite: true)
+    let repeated = try await index(true)
+    let saved = try library.page(month: month, query: "PRIVATE-LABEL", favorites: true)
+    let charged = await service.calls
+    precondition(repeated == .complete && saved.count == 1 && charged == 1)
+    let changed = IndexContract(prompt: contract.prompt + Data("2".utf8), schema: contract.schema)
+    do {
+        _ = try await NativeIndex.run(base: root, month: month, contract: changed, transport: service, authorized: { true })
+        fatalError("Mismatched pipeline reused")
+    } catch IndexIssue.incompatible {}
+    try prepare(favorite: false, version: "changed")
+    let review = try await index(true)
+    let visible = try library.page(month: month, query: "", favorites: false)
+    let after = await service.calls
+    precondition(review == .gaps && visible.isEmpty && after == 1)
+    try CatalogUpgrade.rehearse(in: root)
+    let inspection = try CatalogInspection(copy: root)
+    precondition(inspection.attempts == 1 && inspection.assets == 1 && inspection.held == 0)
+}
