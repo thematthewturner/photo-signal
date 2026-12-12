@@ -12,6 +12,8 @@ struct ConsentChecks {
         precondition(Set(fields!.keys) == ["format", "productVersion", "runtimeAvailable", "catalogPresent", "snapshotPresent"])
         precondition(!String(decoding: report, as: UTF8.self).contains(root.path))
         precondition(FireworksCredential.service == "photosignal-fireworks")
+        if CommandLine.arguments.contains("--benchmark") { try benchmarkLibrary(root: root.appendingPathComponent("benchmark")) }
+        try checkLibrary(root: root.appendingPathComponent("library"))
         try checkInspection(root: root)
         let file = root.appendingPathComponent("settings.json")
         var consent = IndexConsent(file: file)

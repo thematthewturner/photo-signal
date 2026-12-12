@@ -17,3 +17,9 @@ Settings can save a key to the existing service, preview a fixed-field diagnosti
 ### Release boundary
 
 No live-library or Keychain mutation, paid calls, installation, or login changes during verification. Keep installed products in place. Before any later trial, drain both products and verify offline backups of both apps, browser state and the complete catalog. Do not run two agent versions. Retain holds and user edits made after any backup. The reverse migration and real-copy rehearsal in ARCHITECTURE remain release gates. A previous app bundle alone is insufficient for rollback.
+
+## Native Library preview
+
+Choose Library from the viewer or press Command-1. The new window supports per-month local FTS, favorites, zoom, keyboard selection, Space to inspect, hash-checked previews and background decoding. The original viewer retains collections, AI and album actions. This is an opt-in read-only view of compatible catalogs. It depends on the current jobs schema and pages through live query results, so refresh after concurrent indexing.
+
+The optimized Swift first-page benchmark used a synthetic 50,000-item month, 200 returned records, one warm-up and 20 iterations. Median / p95 in milliseconds were 0.96 / 1.28 unfiltered, 6.82 / 7.98 for 5,000 matches and 23.47 / 27.40 for 45,000 matches. Reproduce with `swift run -c release --scratch-path "$HOME/Library/Caches/PhotoSignalBuild/swift" CoreChecks --benchmark`. This excludes display time, totals and preview decoding. It is a different workload from the legacy full command. UI targets remain unverified.

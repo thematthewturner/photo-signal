@@ -1,0 +1,277 @@
+import AppKit
+import PhotoSignalCore
+
+private final class PhotoCell: NSCollectionViewItem {
+    static let identifier = NSUserInterfaceItemIdentifier("Photo")
+    let image = NSView()
+    let badge = NSTextField(labelWithString: "")
+    var operation: Operation?
+    var token = UUID()
+
+    override func loadView() {
+        view = NSView()
+        view.wantsLayer = true
+        view.layer?.cornerRadius = 7
+        view.layer?.masksToBounds = true
+        view.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
+        image.wantsLayer = true
+        image.layer?.contentsGravity = .resizeAspectFill
+        image.setAccessibilityElement(false)
+        badge.font = .systemFont(ofSize: 15, weight: .medium)
+        badge.textColor = .white
+        badge.shadow = NSShadow()
+        for child in [image, badge] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(child)
+        }
+        NSLayoutConstraint.activate([
+            image.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            image.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            image.topAnchor.constraint(equalTo: view.topAnchor),
+            image.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            badge.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 9),
+            badge.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -8)
+        ])
+        view.setAccessibilityElement(true)
+        view.setAccessibilityRole(.image)
+    }
+
+    override var isSelected: Bool {
+        didSet {
+            view.layer?.borderColor = NSColor.controlAccentColor.cgColor
+            view.layer?.borderWidth = isSelected ? 4 : 0
+        }
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        operation?.cancel()
+        token = UUID()
+        image.layer?.contents = nil
+        badge.stringValue = ""
+    }
+}
+
+private final class PhotoGrid: NSCollectionView {
+    var openDetail: (() -> Void)?
+    override func keyDown(with event: NSEvent) {
+        if [36, 49, 76].contains(event.keyCode) { openDetail?() }
+        else { super.keyDown(with: event) }
+    }
+}
+
+@MainActor
+final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegate, NSSearchFieldDelegate {
+    private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 760),
+                                  styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+    private let library = Library(base: CatalogScan.base)
+    private let grid = PhotoGrid()
+    private let layout = NSCollectionViewFlowLayout()
+    private let search = NSSearchField()
+    private let monthPicker = NSPopUpButton()
+    private let favorites = NSButton(checkboxWithTitle: "Favorites", target: nil, action: nil)
+    private let status = NSTextField(labelWithString: "")
+    private let loading = NSProgressIndicator()
+    private let cache = NSCache<NSString, NSImage>()
+    private let queue = OperationQueue()
+    private var photos = [Photo]()
+    private var task: Task<Void, Never>?
+    private var generation = UUID()
+    private var more = false
+    private var month = ""
+
+    override init() {
+        super.init()
+        cache.totalCostLimit = 64 * 1024 * 1024
+        queue.maxConcurrentOperationCount = 4
+        queue.qualityOfService = .userInitiated
+        window.title = "Photo Signal"
+        window.minSize = NSSize(width: 820, height: 540)
+        window.isReleasedWhenClosed = false
+        window.center()
+        let heading = NSTextField(labelWithString: "Library")
+        heading.font = .systemFont(ofSize: 25, weight: .bold)
+        monthPicker.target = self
+        monthPicker.action = #selector(reload)
+        monthPicker.setAccessibilityLabel("Indexed month")
+        favorites.target = self
+        favorites.action = #selector(reload)
+        search.placeholderString = "Search this month"
+        search.delegate = self
+        search.setAccessibilityLabel("Search this month")
+        search.widthAnchor.constraint(greaterThanOrEqualToConstant: 190).isActive = true
+        let refresh = NSButton(image: NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Refresh library")!,
+                               target: self, action: #selector(refreshMonths))
+        let zoom = NSSlider(value: 186, minValue: 110, maxValue: 320, target: self, action: #selector(resize(_:)))
+        zoom.setAccessibilityLabel("Thumbnail size")
+        zoom.widthAnchor.constraint(equalToConstant: 96).isActive = true
+        let bar = NSStackView(views: [heading, monthPicker, favorites, NSView(), zoom, search, refresh])
+        bar.spacing = 14
+        loading.style = .spinning
+        loading.controlSize = .small
+        loading.isDisplayedWhenStopped = false
+        status.textColor = .secondaryLabelColor
+        status.font = .systemFont(ofSize: 12)
+        let footer = NSStackView(views: [loading, status, NSView()])
+        grid.collectionViewLayout = layout
+        layout.itemSize = NSSize(width: 186, height: 186)
+        layout.minimumInteritemSpacing = 5
+        layout.minimumLineSpacing = 5
+        layout.sectionInset = NSEdgeInsets(top: 8, left: 20, bottom: 12, right: 20)
+        grid.register(PhotoCell.self, forItemWithIdentifier: PhotoCell.identifier)
+        grid.isSelectable = true
+        grid.allowsMultipleSelection = false
+        grid.dataSource = self
+        grid.delegate = self
+        grid.backgroundColors = [.windowBackgroundColor]
+        grid.openDetail = { [weak self] in self?.openDetail() }
+        let click = NSClickGestureRecognizer(target: self, action: #selector(openDetail))
+        click.numberOfClicksRequired = 2
+        grid.addGestureRecognizer(click)
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.documentView = grid
+        let root = window.contentView!
+        for item in [bar, scroll, footer] {
+            item.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(item)
+        }
+        NSLayoutConstraint.activate([
+            bar.topAnchor.constraint(equalTo: root.topAnchor, constant: 18),
+            bar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            bar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            scroll.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 10),
+            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -6),
+            footer.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
+            footer.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
+            footer.heightAnchor.constraint(equalToConstant: 22),
+            footer.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -7)
+        ])
+    }
+
+    func show() {
+        window.makeKeyAndOrderFront(nil)
+        refreshMonths()
+    }
+
+    @objc private func refreshMonths() {
+        let previous = monthPicker.titleOfSelectedItem
+        do {
+            let months = try library.months()
+            monthPicker.removeAllItems()
+            monthPicker.addItems(withTitles: months)
+            if let previous, months.contains(previous) { monthPicker.selectItem(withTitle: previous) }
+            reload()
+        } catch { status.stringValue = "Could not read the library. Check access and refresh." }
+    }
+
+    @objc private func resize(_ slider: NSSlider) {
+        layout.itemSize = NSSize(width: slider.doubleValue, height: slider.doubleValue)
+    }
+
+    func controlTextDidChange(_ obj: Notification) { reload() }
+
+    @objc private func reload() {
+        task?.cancel()
+        task = nil
+        queue.cancelAllOperations()
+        generation = UUID()
+        month = monthPicker.titleOfSelectedItem ?? ""
+        more = !month.isEmpty
+        photos = []
+        grid.reloadData()
+        grid.enclosingScrollView?.contentView.scroll(to: .zero)
+        loading.stopAnimation(nil)
+        status.stringValue = more ? "Loading photos…" : "No indexed months yet. Open Photo Signal Indexer to get started."
+        loadPage()
+    }
+
+    private func loadPage() {
+        guard more, task == nil else { return }
+        let current = generation
+        let query = search.stringValue
+        let onlyFavorites = favorites.state == .on
+        let start = photos.count
+        loading.startAnimation(nil)
+        task = Task { [library, month] in
+            let work = Task.detached(priority: .userInitiated) {
+                try library.page(month: month, query: query, favorites: onlyFavorites, offset: start)
+            }
+            do {
+                let page = try await withTaskCancellationHandler(operation: { try await work.value },
+                                                                 onCancel: { work.cancel() })
+                guard generation == current else { return }
+                let known = Set(photos.map(\.id))
+                photos += page.filter { !known.contains($0.id) }
+                more = page.count == 200 && photos.count > start
+                task = nil
+                grid.insertItems(at: Set((start..<photos.count).map { IndexPath(item: $0, section: 0) }))
+                status.stringValue = photos.isEmpty ? "No matching photos. Try a different month or clear the filters." :
+                    "\(photos.count) photos\(more ? " loaded" : "")    •    Double-click or press Space to inspect"
+            } catch {
+                guard generation == current else { return }
+                task = nil
+                more = false
+                status.stringValue = "Could not read this month. Check the catalog and refresh."
+            }
+            loading.stopAnimation(nil)
+        }
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
+        photos.count
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
+        let cell = grid.makeItem(withIdentifier: PhotoCell.identifier, for: indexPath) as! PhotoCell
+        let photo = photos[indexPath.item]
+        cell.view.setAccessibilityLabel("\(photo.date.prefix(10)) \(photo.caption) \(photo.favorite ? "Favorite" : "")")
+        cell.badge.stringValue = photo.favorite ? "♥" : ""
+        let key = "\(generation)-\(photo.id)"
+        if let cached = cache.object(forKey: key as NSString) {
+            cell.image.layer?.contents = cached.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        } else {
+            let token = cell.token
+            let op = BlockOperation()
+            op.addExecutionBlock { [weak op, weak cell, weak self, library, month] in
+                guard op?.isCancelled == false else { return }
+                let cg = try? library.thumbnail(photo, month: month, size: 480)
+                DispatchQueue.main.async {
+                    guard let cell, cell.token == token, let self else { return }
+                    guard let cg else { cell.badge.stringValue = "Preview unavailable"; return }
+                    self.cache.setObject(NSImage(cgImage: cg, size: .zero), forKey: key as NSString, cost: cg.bytesPerRow * cg.height)
+                    cell.image.layer?.contents = cg
+                }
+            }
+            cell.operation = op
+            queue.addOperation(op)
+        }
+        if indexPath.item >= photos.count - 24 {
+            DispatchQueue.main.async { [weak self] in self?.loadPage() }
+        }
+        return cell
+    }
+
+    @objc private func openDetail() {
+        guard let index = grid.selectionIndexPaths.first?.item, photos.indices.contains(index) else { return }
+        let photo = photos[index]
+        let panel = NSAlert()
+        panel.messageText = String(photo.date.prefix(10)) + "  ·  \(photo.width) × \(photo.height)"
+        panel.informativeText = photo.caption
+        let preview = NSImageView(frame: NSRect(x: 0, y: 0, width: 560, height: 390))
+        preview.imageScaling = .scaleProportionallyUpOrDown
+        preview.setAccessibilityLabel(photo.caption)
+        panel.accessoryView = preview
+        panel.addButton(withTitle: "Done")
+        panel.beginSheetModal(for: window)
+        queue.addOperation { [library, month] in
+            let cg = try? library.thumbnail(photo, month: month, size: 768)
+            DispatchQueue.main.async {
+                if let cg { preview.image = NSImage(cgImage: cg, size: .zero) }
+                else { preview.image = NSImage(systemSymbolName: "photo.badge.exclamationmark", accessibilityDescription: "Preview unavailable") }
+            }
+        }
+    }
+}
