@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Resumable monthly Fireworks index. Credentials and person labels stay local."""
-import argparse, base64, concurrent.futures, datetime as dt, fcntl, hashlib, json, os
+import argparse, math, concurrent.futures, datetime as dt, fcntl, hashlib, json, os
 import signal, sqlite3, statistics, subprocess, sys, time, urllib.error, urllib.request
 from pathlib import Path
 import jsonschema
+from contextlib import ExitStack, closing
 import catalog
+from preview_payload import preview_uri
 
 os.umask(0o077)
 BASE = Path.home() / 'Library/Application Support/PhotoSignal'
@@ -12,6 +14,13 @@ MODEL = 'accounts/fireworks/models/glm-5p3-flash'
 RATES = (.15, .03, .5)  # USD / million: input, cached input, output; calculated, not invoice
 RESERVE = (8192 * RATES[0] + 4096 * RATES[2]) / 1e6 + .001
 STOP = False
+PARENT_PID = None
+
+
+def should_stop(folder):
+    return STOP or (folder / 'pause').exists() or (
+        PARENT_PID is not None and os.getppid() != PARENT_PID)
+
 
 
 def utc(): return dt.datetime.now(dt.timezone.utc).isoformat()
@@ -96,7 +105,7 @@ def refresh_people(folder, month, db, report):
     if cached.get('manifest_sha256') != manifest_hash: cached = {}
     if cached.get('status') == 'unavailable': return {k:v for k,v in cached.items() if k!='associations'}
     if cached.get('status') != 'complete':
-        with (folder / 'people-worker.log').open('a') as log:
+        with open(os.devnull, 'w') as log:
             process = subprocess.Popen([sys.executable, __file__, '--month', month, '--people-worker'], stdout=log, stderr=log)
             tick = time.monotonic()
             while process.poll() is None:
@@ -109,7 +118,7 @@ def refresh_people(folder, month, db, report):
                 time.sleep(1)
         cached = read(folder / 'apple-people.json', {})
     if cached.get('status') != 'complete':
-        unavailable={'status':'unavailable','named_assets':0,'manifest_sha256':manifest_hash,'message':'Apple People import failed or timed out; see people-worker.log. Remove this unavailable checkpoint to retry. No names inferred.'}
+        unavailable={'status':'unavailable','named_assets':0,'manifest_sha256':manifest_hash,'message':'Apple People import failed or timed out; check Photos access. Remove this unavailable checkpoint to retry. No names inferred.'}
         save(folder/'apple-people.json',unavailable)
         return unavailable
     with db:
@@ -131,7 +140,7 @@ def request_image(job, prompt, schema, secret):
                    'prompt_truncate_len': 8192,
                    'messages': [{'role': 'system', 'content': 'You are a JSON-only image classifier. Output one JSON object and nothing else.'},
                                 {'role': 'user', 'content': [{'type': 'text', 'text': prompt},
-                                 {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(data).decode()}}]}],
+                                 {'type': 'image_url', 'image_url': {'url': preview_uri(data, 768)}}]}],
                    'response_format': {'type': 'json_schema', 'json_schema': {'name': 'PhotoClassification', 'schema': schema}}}
         req = urllib.request.Request('https://api.fireworks.ai/inference/v1/chat/completions',
                                      data=json.dumps(payload).encode(), headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + secret})
@@ -142,10 +151,14 @@ def request_image(job, prompt, schema, secret):
         except Exception as exc:
             error = type(exc).__name__; ambiguous = True
     except Exception as exc:
-        error = str(exc)[:200]
+        error = type(exc).__name__
     usage = response.get('usage', {}); inp = usage.get('prompt_tokens'); out = usage.get('completion_tokens')
     cache = usage.get('prompt_tokens_details', {}).get('cached_tokens', 0) or 0
     reasoning = usage.get('completion_tokens_details', {}).get('reasoning_tokens')
+    if not error and (any(type(n) is not int or n < 0 for n in (inp, out, cache))
+                      or cache > inp or inp > 8192 or out > 4096):
+        error, ambiguous = 'Invalid usage', True
+        inp = out = None
     cost = ((inp-cache)*RATES[0]+cache*RATES[1]+out*RATES[2])/1e6 if inp is not None and out is not None else None
     parsed = None
     if not error:
@@ -155,13 +168,13 @@ def request_image(job, prompt, schema, secret):
             if inp is None or out is None: ambiguous = True; raise ValueError('Missing token usage')
             if inp >= 8192: raise ValueError('Input cap reached; response excluded')
             parsed = json.loads(choice['message']['content']); jsonschema.Draft202012Validator(schema).validate(parsed)
-        except Exception as exc: error = str(exc)[:400]; parsed = None
+        except Exception as exc: error = type(exc).__name__; parsed = None
     return {'response': response, 'classification': parsed, 'error': error, 'ambiguous': ambiguous,
             'input': inp, 'output': out, 'cache': cache, 'reasoning': reasoning, 'cost': cost, 'seconds': time.monotonic()-tick}
 
 
 def totals(db):
-    rows = db.execute('SELECT * FROM attempts').fetchall()
+    rows = db.execute('SELECT input_tokens,output_tokens,cached_tokens,reasoning_tokens,cost,reservation,status FROM attempts').fetchall()
     return {'requests': len(rows), 'input_tokens': sum(r['input_tokens'] or 0 for r in rows),
             'output_tokens': sum(r['output_tokens'] or 0 for r in rows),
             'cached_tokens': sum(r['cached_tokens'] or 0 for r in rows),
@@ -209,27 +222,55 @@ def version_results(pipeline, assets):
 
 def global_spend():
     cost = reserved = 0
-    for path in (BASE/'cloud-index').glob('*/run.sqlite'):
+    for directory in (BASE / 'cloud-index').iterdir():
+        if not directory.is_dir():
+            continue
+        path = directory / 'run.sqlite'
+        if not path.exists():
+            if any((directory / name).exists() for name in ('config.json','progress.json','run.sqlite-wal')):
+                raise RuntimeError('Missing historical ledger')
+            continue
         db = sqlite3.connect(path.as_uri()+'?mode=ro', uri=True)
         try:
+            invalid = db.execute('''SELECT 1 FROM attempts WHERE
+                (cost IS NULL AND (reservation IS NULL OR reservation <= 0))
+                OR cost < 0 OR (cost IS NOT NULL AND typeof(cost) NOT IN ('real','integer'))
+                OR (cost IS NULL AND typeof(reservation) NOT IN ('real','integer')) LIMIT 1''').fetchone()
+            if invalid:
+                raise RuntimeError('Invalid historical billing')
             row=db.execute('SELECT coalesce(sum(cost),0),coalesce(sum(CASE WHEN cost IS NULL THEN reservation ELSE 0 END),0) FROM attempts').fetchone()
             cost+=row[0];reserved+=row[1]
         finally: db.close()
     return cost, reserved
 
 def run(month, budget, concurrency, retry_failed=False, max_new=None, global_budget=None):
-    global STOP
+    if global_budget is None:
+        global_budget = 35
+    if not all(math.isfinite(x) and x > 0 for x in (budget, global_budget)):
+        raise ValueError('Invalid indexing budget')
+    global_budget = min(global_budget, 35)
+    max_new = min(max_new if max_new is not None else 100, 100)
+    concurrency = 1
     folder, source = month_paths(month); folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    global_lock = (BASE / 'cloud-index' / 'global-worker.lock').open('a')
-    try: fcntl.flock(global_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError: raise RuntimeError('Another month is already indexing')
-    lock = (folder / 'worker.lock').open('w')
-    try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError: raise RuntimeError('This month already has an active worker')
-    (folder / 'pause').unlink(missing_ok=True)  # clear only the previous pause, before new work
-    if not (source / 'summary.json').exists(): raise RuntimeError('Export must complete before cloud indexing')
-    db = open_run(folder); cat = catalog.connect(); started = time.monotonic()
-    initial_global = global_spend() if global_budget is not None else (0,0)
+    with ExitStack() as resources:
+        for path in (folder.parent / 'global-worker.lock', folder / 'worker.lock'):
+            lock = resources.enter_context(path.open('a'))
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise RuntimeError('Another worker is already indexing') from exc
+        if not (source / 'summary.json').exists():
+            raise RuntimeError('Export must complete before cloud indexing')
+        initial_global = global_spend()
+        db = resources.enter_context(closing(open_run(folder)))
+        cat = resources.enter_context(closing(catalog.connect()))
+        run_locked(folder, source, db, cat, initial_global, month, budget,
+                   concurrency, retry_failed, max_new, global_budget)
+
+
+def run_locked(folder, source, db, cat, initial_global, month, budget,
+               concurrency, retry_failed, max_new, global_budget):
+    started = time.monotonic()
     initial_month = totals(db)
     other_spend = (initial_global[0]-initial_month['calculated_usd'],initial_global[1]-initial_month['reserved_usd'])
     old = read(folder / 'progress.json', {})
@@ -281,6 +322,8 @@ def run(month, budget, concurrency, retry_failed=False, max_new=None, global_bud
                   'max_input_tokens': 8192, 'max_output_tokens': 4096, 'preview_size_folder': 'images-768',
                   'authorization': 'User-requested Photos indexing with app telemetry', 'rates_per_million': RATES}
         prior = read(folder / 'config.json')
+        if not prior and db.execute('SELECT 1 FROM jobs LIMIT 1').fetchone():
+            raise RuntimeError('Missing pipeline provenance')
         if prior and prior['pipeline_sha256'] != pipeline: raise RuntimeError('Changed model/prompt/schema requires a new run folder')
         save(folder / 'config.json', config)
         rows = [json.loads(s) for s in (source / 'manifest.jsonl').read_text().splitlines() if s.strip()]
@@ -301,13 +344,11 @@ def run(month, budget, concurrency, retry_failed=False, max_new=None, global_bud
         hashes = {r[0] for r in db.execute('SELECT input_sha256 FROM jobs WHERE active=1 AND input_sha256 != \'\'')}
         shared = shared_results(pipeline,hashes)
         versions = version_results(pipeline,{r[0] for r in db.execute("SELECT asset_id FROM jobs WHERE active=1")})
-        # Reuse compatible catalog-only imports as well as durable monthly jobs.
-        cat.execute('CREATE INDEX IF NOT EXISTS semantic_input_hash ON semantic_metadata(input_sha256,model,prompt_sha256)');cat.commit()
-        for ih in hashes:
-            for saved in cat.execute('SELECT classification_json FROM semantic_metadata WHERE input_sha256=? AND model=? AND prompt_sha256=?',(ih,MODEL,ph)):
-                try: jsonschema.validate(json.loads(saved[0]),schema)
-                except (ValueError,jsonschema.ValidationError): continue
-                shared[ih]=('success',saved[0],ih);break
+        # The catalog alone lacks the schema digest. Do not overwrite a hold
+        # with an unproven cache hit or silently charge for legacy analysis.
+        for ih in hashes - shared.keys():
+            if cat.execute('SELECT 1 FROM semantic_metadata WHERE input_sha256=? LIMIT 1', (ih,)).fetchone():
+                shared[ih] = ('failed', None, ih)
         if retry_failed:
             shared = {k:v for k,v in shared.items() if v[0]!='failed'}
             versions = {k:v for k,v in versions.items() if v[0]!='failed'}
@@ -319,20 +360,17 @@ def run(month, budget, concurrency, retry_failed=False, max_new=None, global_bud
         # Repair a crash after job commit but before catalog commit, without repeating inference.
         for job in db.execute("SELECT * FROM jobs WHERE active=1 AND status='success'").fetchall(): import_result(cat, job, json.loads(job['classification_json']), ph)
         pause_reason = None
-        consecutive_ambiguous = 0
-        consecutive_transient = 0
         batch_errors = 0
-        recoverable = False
         with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
             futures = {}
             while True:
-                if STOP or (folder / 'pause').exists(): pause_reason = 'paused'
+                if should_stop(folder): pause_reason = 'paused'
                 while len(futures) < concurrency and not pause_reason:
                     job = db.execute("SELECT * FROM jobs WHERE active=1 AND status='waiting' ORDER BY sample_id LIMIT 1").fetchone()
                     if not job: break
                     cached = versions.get((job['asset_id'],job['source_modified_at']))
                     hashed = shared.get(job['input_sha256'])
-                    if not cached or (cached[0]!='success' and hashed and hashed[0]=='success'): cached=hashed
+                    if cached is None: cached = hashed
                     if cached:
                         with db: db.execute('UPDATE jobs SET status=?,classification_json=?,analysis_input_sha256=?,reuse_source=?,error=? WHERE job_id=?', (cached[0],cached[1],cached[2],cached[3] if len(cached)>3 else 'matching preview hash',None if cached[0]=='success' else 'Prior failed/interrupted request for this photo version; manual review required',job['job_id']))
                         job=db.execute('SELECT * FROM jobs WHERE job_id=?',(job['job_id'],)).fetchone()
@@ -340,13 +378,17 @@ def run(month, budget, concurrency, retry_failed=False, max_new=None, global_bud
                         continue
                     if any(other[0]['input_sha256']==job['input_sha256'] for other in futures.values()): break
                     if max_new is not None and batch_new >= max_new: pause_reason='batch_complete';break
-                    if global_budget is not None:
-                        current = totals(db)
-                        spent, reserved = other_spend[0]+current['calculated_usd'], other_spend[1]+current['reserved_usd']
-                        if spent+reserved+RESERVE>global_budget: pause_reason='budget_paused';break
                     usage = totals(db)
+                    spent = other_spend[0] + usage['calculated_usd']
+                    reserved = other_spend[1] + usage['reserved_usd']
+                    if not math.isfinite(spent + reserved) or spent + reserved + RESERVE > global_budget:
+                        pause_reason = 'budget_paused'
+                        break
                     if usage['calculated_usd'] + usage['reserved_usd'] + RESERVE > budget:
                         pause_reason = 'budget_paused'; break
+                    if should_stop(folder):
+                        pause_reason = 'paused'
+                        break
                     with db:
                         db.execute("UPDATE jobs SET status='running' WHERE job_id=?", (job['job_id'],))
                         attempt = db.execute('INSERT INTO attempts(job_id,status,started,reservation) VALUES(?,?,?,?)', (job['job_id'], 'running', utc(), RESERVE)).lastrowid
@@ -365,35 +407,25 @@ def run(month, budget, concurrency, retry_failed=False, max_new=None, global_bud
                     if status in ('success','unknown','failed'): shared[job['input_sha256']] = (status,json.dumps(result['classification']) if result['classification'] else None,job['input_sha256'])
                     versions[(job['asset_id'],job['source_modified_at'])]=(status,json.dumps(result['classification']) if result['classification'] else None,job['input_sha256'],str(folder))
                     if status == 'success': import_result(cat, job, result['classification'], ph)
-                    # Quarantine uncertain billing; never retry it automatically.
-                    # A broken connection must not strand unrelated queued photos.
-                    consecutive_ambiguous = consecutive_ambiguous + 1 if result['ambiguous'] else 0
-                    transient = result['error'] in (
-                        'URLError', 'TimeoutError', 'ConnectionResetError',
-                        'RemoteDisconnected', 'HTTP 429', 'HTTP 500', 'HTTP 502',
-                        'HTTP 503', 'HTTP 504',
-                    )
-                    consecutive_transient = consecutive_transient + 1 if transient else 0
-                    batch_errors += status != 'success'
-                    if consecutive_ambiguous >= 5 and pause_reason in (None, 'batch_complete'):
+                    if status != 'success':
+                        batch_errors += 1
                         pause_reason = 'attention_required'
-                        recoverable = consecutive_transient >= 5
-                    print(job['sample_id'] + ': ' + status, flush=True)
         counts = {r[0]: r[1] for r in db.execute('SELECT status,count(*) FROM jobs WHERE active=1 GROUP BY status')}
         final = pause_reason or ('complete_with_gaps' if state['people'].get('status') != 'complete' or any(counts.get(k) for k in ('failed', 'unknown', 'unavailable')) else 'complete')
-        report(phase=final, recoverable_network_pause=recoverable, batch_errors=batch_errors, message='Run saved. Resume skips completed photos.' if pause_reason else month+' pass finished. All results and usage are saved locally.')
+        report(phase=final, batch_errors=batch_errors, message='Run saved. Resume skips completed photos.' if pause_reason else month+' pass finished. All results and usage are saved locally.')
     except Exception as exc:
-        report(phase='failed', message=type(exc).__name__ + ': ' + str(exc)[:300]); raise
-    finally:
-        cat.close(); db.close(); lock.close(); global_lock.close()
+        report(phase='failed', message=type(exc).__name__); raise
+
 
 
 def main():
-    global STOP
+    global STOP, PARENT_PID
     p = argparse.ArgumentParser(); p.add_argument('--month', default='2026-10'); p.add_argument('--budget', type=float, default=2)
     p.add_argument('--max-new',type=int); p.add_argument('--global-budget',type=float)
     p.add_argument('--concurrency', type=int, default=2); p.add_argument('--retry-failed', action='store_true'); p.add_argument('--people-worker', action='store_true')
+    p.add_argument('--parent-pid', type=int)
     a = p.parse_args()
+    PARENT_PID = a.parent_pid
     if (a.max_new is not None and a.max_new<1) or (a.global_budget is not None and a.global_budget<=0): p.error('Positive batch size and global budget required')
     if a.budget <= 0 or not 1 <= a.concurrency <= 24: p.error('Positive budget and concurrency 1–24 required')
     def stop(*_):

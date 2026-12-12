@@ -78,7 +78,7 @@ The pipeline reads the current full-resolution version from Apple Photos and may
 
 Photos, previews, imported names, locations, captions and search data are private local files. **Do not commit runtime data.** Fireworks indexing sends a rendered small preview and classification prompt. Apple People fields and GPS are not sent by the indexer. Photos can themselves contain identifying information or text.
 
-AI search sends the query to Fireworks to produce validated filters. **Choose best photos** optionally sends up to 60 small candidate previews with captions, dates, quality and favorite flags to compare visually and propose up to 25 picks. The dialog discloses that transfer. Each pick has a reason; time and token usage are saved. The model reviews a shortlist, not the entire library.
+AI search sends the query to Fireworks to produce validated filters. **Choose best photos** optionally sends up to 60 small candidate previews and your prompt to compare visually and propose up to 25 picks. The dialog discloses that transfer. Each pick has a reason; time and token usage are saved. The model reviews a shortlist, not the entire library.
 
 Collections remain local. Creating an Apple Photos album requires selecting results and explicitly submitting an album name. It adds references to existing assets; it does not copy, delete or edit originals. Apple may sync that album through your existing iCloud setup. Imported People labels reflect Apple's existing associations and can be incomplete or wrong.
 
@@ -87,7 +87,7 @@ Collections remain local. Creating an Apple Photos album requires selecting resu
 - One inference request at a time, 100 new photos per batch.
 - Existing $35 cumulative estimated indexing cap, including earlier spending and unknown-request reservations.
 - At least 2 GB free disk space; videos excluded.
-- Pause persists across relaunch. Quit drains active work; sleep suspends progress.
+- Pause persists across relaunch. After a crash, explicitly resume. Clean Quit preserves watching and drains active work; sleep suspends progress.
 - The viewer's optional AI requests have separate usage logs from the indexing budget.
 - These are local ad-hoc signed builds, not notarized public releases. The indexer needs a logged-in macOS user and Photos permission. It is not a root daemon.
 

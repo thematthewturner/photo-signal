@@ -7,7 +7,8 @@ final class HistoryIndexer: NSObject {
     private var item: NSStatusItem!
     private var timer: Timer?
     private var worker: Process?
-    private let requestConcurrency = 24
+    private let requestConcurrency = 1
+    private lazy var consent = IndexConsent(file: settingsURL)
     private var busy = false
     private var processLock: Int32 = -1
     private var ownsProcessLock = false
@@ -34,16 +35,14 @@ final class HistoryIndexer: NSObject {
     private let text = NSTextView()
     private let statusLine = NSTextField(wrappingLabelWithString: "")
     private let progressBar = NSProgressIndicator()
-    var hasActiveWork: Bool { busy }
     var openViewer: (() -> Void)?
     func install() {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         processLock = open(folder.appendingPathComponent("agent.lock").path, O_CREAT | O_RDWR, 0o600)
         guard processLock >= 0, flock(processLock, LOCK_EX | LOCK_NB) == 0 else { NSApp.terminate(nil); return }
         ownsProcessLock = true
-        let settings = object(settingsURL)
-        mode = settings["mode"] as? String ?? "paused"
-        backfill = settings["backfill"] as? Bool ?? false
+        let settings = consent.saved()
+        backfill = settings.backfill
         state = object(file)
         if state.isEmpty { state = ["phase":"ready", "message":"Ready to index older photos. $35 cap · batches of 100 · one request at a time.", "downloads":true, "cap":35.0, "completed_months":[], "gaps":[]] }
         state["phase"] = "paused"; state["message"] = "Paused. Choose Watch latest photos or Backfill history from the menu bar."; save()
@@ -60,14 +59,26 @@ final class HistoryIndexer: NSObject {
         item.menu = menu
         timer=Timer.scheduledTimer(withTimeInterval:5,repeats:true) { [weak self] _ in self?.tick() }
         refresh()
-        if mode == "watching" { resume() }
+        if settings.mode == "watching" { start(backfill: settings.backfill) }
     }
-    private func persistSettings() {
-        if let data = try? JSONSerialization.data(withJSONObject: ["mode": mode, "backfill": backfill]) { try? data.write(to: settingsURL, options: .atomic) }
+
+    private func start(backfill requested: Bool) {
+        guard !busy, quitCompletion == nil else { return }
+        do {
+            try consent.begin(backfill: requested)
+            backfill = requested
+            mode = "watching"
+            resume()
+        } catch {
+            mode = "paused"
+            set("failed", "Could not save settings. No indexing started. Check available space and permissions.")
+        }
     }
-    @objc private func resumeHistory() { mode = "watching"; backfill = true; persistSettings(); resume() }
-    @objc private func watchLatest() { mode = "watching"; backfill = false; persistSettings(); resume() }
+
+    @objc private func resumeHistory() { start(backfill: true) }
+    @objc private func watchLatest() { start(backfill: false) }
     @objc private func backfillHistory() {
+        guard !busy else { return }
         let alert = NSAlert(); alert.messageText = "Backfill older photos"
         alert.informativeText = "Enter the first year to include. Recent photos run first, then older months. The existing $35 lifetime estimated indexing cap and unknown-request reservations still apply. Small missing previews may download from iCloud and go to Fireworks."
         let field = NSTextField(string: state["backfill_start_year"] as? String ?? "2025")
@@ -76,7 +87,7 @@ final class HistoryIndexer: NSObject {
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertFirstButtonReturn, let year = Int(field.stringValue), (1900...Calendar.current.component(.year, from: Date())).contains(year) else { return }
         state["backfill_start_year"] = String(year); save()
-        mode = "watching"; backfill = true; persistSettings(); resume()
+        start(backfill: true)
     }
     private func tick() {
         refresh()
@@ -87,37 +98,64 @@ final class HistoryIndexer: NSObject {
         quitCompletion = completion
         // Preserve the user's watch preference across a normal quit, but drain all active work.
         requestStop()
-        if !busy { quitCompletion = nil; completion() }
+        if !busy { finishQuit() }
+    }
+
+    private func finishQuit() {
+        guard let completion = quitCompletion else { return }
+        // If this write fails, begin() already left the session paused on disk.
+        do { try consent.finish(watching: mode == "watching", backfill: backfill) }
+        catch { mode = "paused" }
+        quitCompletion = nil
+        completion()
     }
     private func object(_ url: URL) -> [String:Any] { guard let d=try? Data(contentsOf:url),let v=try? JSONSerialization.jsonObject(with:d) as? [String:Any] else{return [:]};return v }
     private func save() { dataLock.lock();defer{dataLock.unlock()};state["updated_at"]=ISO8601DateFormatter().string(from:Date());if let d=try? JSONSerialization.data(withJSONObject:state,options:[.sortedKeys,.prettyPrinted]){try? d.write(to:file,options:.atomic)} }
     private func set(_ phase:String,_ message:String) { state["phase"]=phase;state["message"]=message;save();DispatchQueue.main.async{self.refresh()} }
     private func stopped() -> Bool { stateLock.lock();defer{stateLock.unlock()};return stop }
     @objc func resume() {
-        guard !busy else{return}
+        guard !busy, consent.active, mode == "watching", quitCompletion == nil else { return }
         nextScan = Date().addingTimeInterval(900)
         if PHPhotoLibrary.authorizationStatus(for:.readWrite) == .notDetermined {
             set("authorizing","Waiting for macOS Photos access approval…")
-            PHPhotoLibrary.requestAuthorization(for:.readWrite){auth in DispatchQueue.main.async {if auth == .authorized {self.resume()}else{self.set("attention","Full Photos access was not granted. Enable Photos access in System Settings, then Resume.")}}};return
+            let epoch = consent.epoch
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { auth in
+                DispatchQueue.main.async {
+                    guard self.consent.permits(epoch), self.quitCompletion == nil else { return }
+                    if auth == .authorized { self.resume() }
+                    else {
+                        self.pause()
+                        self.set("attention", "Full Photos access is required. Enable it in System Settings, then resume.")
+                    }
+                }
+            }
+            return
         }
         busy=true;stateLock.lock();stop=false;stateLock.unlock()
         DispatchQueue.global(qos:.utility).async {
             defer { DispatchQueue.main.async {
                 self.busy = false; self.refresh()
-                if let completion = self.quitCompletion { self.quitCompletion = nil; completion() }
+                self.finishQuit()
             } }
             let fd=open(self.folder.appendingPathComponent("coordinator.lock").path,O_CREAT|O_RDWR,0o600)
-            guard fd>=0 else {self.set("failed","Could not open history lock");return};defer{close(fd)}
+            guard fd>=0 else {self.mode = "paused"; self.set("failed","Could not open history lock");return};defer{close(fd)}
             guard flock(fd,LOCK_EX|LOCK_NB)==0 else {self.set("waiting","History is running in another Photo Signal instance");return}
-            guard PHPhotoLibrary.authorizationStatus(for:.readWrite) == .authorized else {self.set("attention","Full Photos access is required for complete historical coverage. Open Photos privacy settings.");return}
-            do {try self.run()} catch {self.mode = "paused";self.persistSettings();self.set("failed",error.localizedDescription)}
+            guard PHPhotoLibrary.authorizationStatus(for:.readWrite) == .authorized else {self.mode = "paused"; self.set("attention","Full Photos access is required for complete historical coverage. Open Photos privacy settings.");return}
+            do {try self.run()} catch {self.mode = "paused";self.set("failed",error.localizedDescription)}
         }
     }
     @objc func pause() {
-        mode = "paused"; persistSettings(); requestStop()
+        mode = "paused"
+        consent.invalidate()
+        requestStop()
+        do { try consent.finish(watching: false, backfill: backfill) }
+        catch { set("failed", "Indexing stopped. Could not save settings. Check available space.") }
     }
     private func requestStop() {
-        stateLock.lock();stop=true;stateLock.unlock()
+        stateLock.lock()
+        stop = true
+        if let worker, worker.isRunning { worker.terminate() }
+        stateLock.unlock()
         if let month=state["month"] as? String {let path=base.appendingPathComponent("cloud-index/\(month)/pause");try? Data().write(to:path)}
         state["phase"]=busy ? "pausing" : "paused";state["message"]=busy ? "Finishing current preview and active request; no new batch will start." : "Paused. No new photos or API requests will start.";save();refresh()
     }
@@ -177,8 +215,7 @@ final class HistoryIndexer: NSObject {
         let earliest = backfill ? (state["backfill_start_year"] as? String ?? "2025") + "-01" : recentFloor
         let months=byMonth.keys.filter{$0>=earliest}.sorted(by:>);state["earliest_month"]=earliest;state["total_months"]=months.count;state["eligible_photos"]=months.reduce(0){$0+(byMonth[$1]?.count ?? 0)};save()
         var fingerprints = state["month_fingerprints"] as? [String: String] ?? [:]
-        var concurrency = requestConcurrency
-        var networkRetries = 0
+        let concurrency = requestConcurrency
         for month in months {
             let ordered = byMonth[month]!.sorted { $0.localIdentifier < $1.localIdentifier }
             let signature = ordered.map { $0.localIdentifier + "|" + String(($0.modificationDate ?? .distantPast).timeIntervalSince1970) + "|" + String($0.isFavorite) }.joined(separator: "\n")
@@ -196,42 +233,49 @@ final class HistoryIndexer: NSObject {
                 let result = try launch(month, concurrency: concurrency)
                 let phase = result["phase"] as? String ?? "attention"
                 if stopped(){break}
-                if phase == "attention_required",
-                   result["recoverable_network_pause"] as? Bool == true,
-                   networkRetries < 3 {
-                    networkRetries += 1
-                    concurrency = max(1, concurrency / 2)
-                    let delay = 30 * (1 << (networkRetries - 1))
-                    set("retrying", "\(month): network errors. Resuming in \(delay)s with up to \(concurrency) requests.")
-                    for _ in 0..<delay {
-                        if stopped() { break }
-                        Thread.sleep(forTimeInterval: 1)
-                    }
-                    continue
-                }
-                if ["batch_complete", "complete", "complete_with_gaps"].contains(phase),
-                   result["batch_errors"] as? Int == 0,
-                   (result["batch_new_requests"] as? Int ?? 0) > 0 {
-                    networkRetries = 0
-                    concurrency = min(requestConcurrency, concurrency + 4)
-                }
                 if phase == "batch_complete" { continue }
                 if phase=="complete" || phase=="complete_with_gaps" {fingerprints[month] = fingerprint;state["month_fingerprints"] = fingerprints;done.insert(month);if phase=="complete_with_gaps"{gaps.insert(month)};state["completed_months"]=done.sorted();state["gaps"]=gaps.sorted();save();break}
-                mode = "paused"; persistSettings();set(phase,"Paused at \(month): \(phase). Repeated errors or a budget limit need review. Choose Resume history to continue; uncertain photos are skipped.");return
+                mode = "paused"; set(phase,"Paused at \(month): \(phase). A request failure or budget limit need review. Choose Resume history to continue; uncertain photos are skipped.");return
             } while !stopped()
         }
-        if !stopped(), backfill { backfill = false; persistSettings() }
+        if !stopped(), backfill { backfill = false }
         set(stopped() ? "paused":"watching",stopped() ? "Checkpoint saved. Resume skips completed work.":"Up to date for the requested range. Watching recent photos every 15 minutes. Videos excluded.")
     }
     private func launch(_ month: String, concurrency: Int) throws -> [String: Any] {
         let path=base.appendingPathComponent("cloud-index/\(month)");try FileManager.default.createDirectory(at:path,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
-        let log=path.appendingPathComponent("history-worker.log");if !FileManager.default.fileExists(atPath:log.path){FileManager.default.createFile(atPath:log.path,contents:nil)}
-        let handle=try FileHandle(forWritingTo:log);defer{try? handle.close()};try handle.seekToEnd()
-        let p=Process();p.executableURL=base.appendingPathComponent("benchmark-venv/bin/python");p.arguments=[Bundle.main.url(forResource:"cloud_index",withExtension:"py")!.path,"--month",month,"--budget","35","--global-budget","35","--max-new","100","--concurrency",String(concurrency)];p.qualityOfService = .utility;p.standardOutput=handle;p.standardError=handle
-        try p.run();worker=p
-        while p.isRunning {if stopped(){try? Data().write(to:path.appendingPathComponent("pause"))};Thread.sleep(forTimeInterval:1)}
-        p.waitUntilExit();worker=nil
-        if p.terminationStatus != 0 {throw NSError(domain:"PhotoSignal",code:2,userInfo:[NSLocalizedDescriptionKey:"Worker stopped for \(month). Inspect history-worker.log; no automatic retry."])}
+        let p = Process()
+        guard let script = Bundle.main.url(forResource: "cloud_index", withExtension: "py") else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        p.executableURL = base.appendingPathComponent("benchmark-venv/bin/python")
+        p.arguments = [script.path, "--month", month, "--budget", "35", "--global-budget", "35",
+                       "--max-new", "100", "--concurrency", String(concurrency),
+                       "--parent-pid", String(getpid())]
+        p.qualityOfService = .utility
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        stateLock.lock()
+        do {
+            guard !stop else { stateLock.unlock(); return ["phase": "paused"] }
+            let marker = path.appendingPathComponent("pause")
+            if FileManager.default.fileExists(atPath: marker.path) { try FileManager.default.removeItem(at: marker) }
+            try p.run()
+            worker = p
+            stateLock.unlock()
+        } catch {
+            stateLock.unlock()
+            throw error
+        }
+        p.waitUntilExit()
+        stateLock.lock()
+        worker = nil
+        stateLock.unlock()
+        if stopped() { return ["phase": "paused"] }
+        if p.terminationStatus != 0 {
+            throw NSError(domain: "PhotoSignal", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "Worker stopped. Check disk space, access and checkpoints before resuming."
+            ])
+        }
         return object(path.appendingPathComponent("progress.json"))
     }
     private func scaled(_ cg:CGImage)->CGImage? {let scale=min(1,768.0/Double(max(cg.width,cg.height)));let w=max(1,Int(Double(cg.width)*scale)),h=max(1,Int(Double(cg.height)*scale));guard let context=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else{return nil};context.interpolationQuality = .high;context.draw(cg,in:CGRect(x:0,y:0,width:w,height:h));return context.makeImage()}
@@ -240,7 +284,12 @@ final class HistoryIndexer: NSObject {
         let fm=FileManager.default
         for name in ["images-768","images-1536"]{try fm.createDirectory(at:source.appendingPathComponent(name),withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])}
         let manifest=source.appendingPathComponent("manifest.jsonl");var rows:[[String:Any]]=[]
-        if let data=try? Data(contentsOf:manifest){rows=try String(decoding:data,as:UTF8.self).split(separator:"\n").map{try JSONSerialization.jsonObject(with:Data($0.utf8)) as! [String:Any]}}
+        if let data=try? Data(contentsOf:manifest){rows=try String(decoding:data,as:UTF8.self).split(separator:"\n").map{line in
+            guard let row = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            return row
+        }}
         var existing=Dictionary(rows.compactMap{row -> (String,[String:Any])? in guard let id=row["asset_id"] as? String else{return nil};return(id,row)},uniquingKeysWith:{$1})
         // Preserve stable filenames from previous exports; new assets use their UUID.
         rows=[]

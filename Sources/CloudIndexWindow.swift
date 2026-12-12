@@ -6,6 +6,7 @@ final class CloudIndexWindow {
     private var timer: Timer?
     private var worker: Process?
     private var exporting = false
+    private var paused = true
     private var month = "2026-10"
     private let heading = NSTextField(labelWithString: "October AI index")
     private let summary = NSTextField(wrappingLabelWithString: "Preparing…")
@@ -47,6 +48,7 @@ final class CloudIndexWindow {
     }
     func downloadMissing() {
         guard !exporting, worker?.isRunning != true else { return }
+        paused = false
         exporting = true
         DispatchQueue.global(qos: .utility).async {
             let ok = SandboxExport.recoverMissing(month: self.month, base: self.source) { _ in }
@@ -55,12 +57,15 @@ final class CloudIndexWindow {
     }
     @objc private func openFiles() { NSWorkspace.shared.open(folder) }
     @objc private func pause() {
+        paused = true
+        if let worker, worker.isRunning { worker.terminate() }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try? Data().write(to: folder.appendingPathComponent("pause"))
         summary.stringValue = "Pause requested. Active requests finish and their usage is saved."
     }
     @objc private func resume() {
         guard worker?.isRunning != true, !exporting else { return }
+        paused = false
         if !FileManager.default.fileExists(atPath: source.appendingPathComponent("summary.json").path) {
             exporting = true
             heading.stringValue = "\(month) · exporting local previews"
@@ -71,18 +76,19 @@ final class CloudIndexWindow {
         } else { launchWorker() }
     }
     private func launchWorker() {
+        guard !paused else { return }
         do {
             guard let script = Bundle.main.url(forResource: "cloud_index", withExtension: "py") else { throw NSError(domain: "Cloud runner missing", code: 1) }
             let python = CatalogScan.base.appendingPathComponent("benchmark-venv/bin/python")
             guard FileManager.default.isExecutableFile(atPath: python.path) else { throw NSError(domain: "Python runtime missing", code: 2) }
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let log = folder.appendingPathComponent("worker.log")
-            if !FileManager.default.fileExists(atPath: log.path) { FileManager.default.createFile(atPath: log.path, contents: nil) }
-            let handle = try FileHandle(forWritingTo: log); try handle.seekToEnd()
+            let marker = folder.appendingPathComponent("pause")
+            if FileManager.default.fileExists(atPath: marker.path) { try FileManager.default.removeItem(at: marker) }
             let p = Process(); p.executableURL = python
-            p.arguments = [script.path, "--month", month, "--budget", "2", "--concurrency", "2"]
-            p.standardOutput = handle; p.standardError = handle
-            p.terminationHandler = { _ in try? handle.close() }
+            p.arguments = [script.path, "--month", month, "--budget", "2", "--global-budget", "35",
+                           "--max-new", "100", "--concurrency", "1", "--parent-pid", String(getpid())]
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
             try p.run(); worker = p
             summary.stringValue = "Starting resumable worker. Previews go to Fireworks; names, GPS and dates stay local."
         } catch { summary.stringValue = "Could not start: \(error.localizedDescription)" }

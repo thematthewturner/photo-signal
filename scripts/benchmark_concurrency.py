@@ -28,7 +28,8 @@ def main():
     if not (source / "summary.json").is_file():
         parser.error("Export the month's previews to the local cache first")
 
-    for width in (4, 8, 16, 24):
+    # Live indexing is serialized. Replay parallel workloads only with mocks.
+    for width in (1,):
         if cloud.STOP:
             break
         started = time.monotonic()

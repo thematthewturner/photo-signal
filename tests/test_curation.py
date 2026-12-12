@@ -1,6 +1,7 @@
 import importlib.util
-import unittest
+import unittest, sys
 from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
 spec=importlib.util.spec_from_file_location('curate_photos',Path(__file__).resolve().parents[1]/'scripts/curate_photos.py')
 c=importlib.util.module_from_spec(spec);spec.loader.exec_module(c)
 class CurationValidation(unittest.TestCase):
