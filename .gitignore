@@ -17,3 +17,6 @@ __pycache__/
 *.installing/
 scripts/curate_top25.py
 scripts/build_top25_gallery.py
+.build/
+.swiftpm/
+node_modules/

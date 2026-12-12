@@ -1,8 +1,22 @@
 import Cocoa
+import SwiftUI
+import PhotoSignalCore
 import Photos
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var window: NSWindow!
+    private var settings: NSWindow?
+
+    @objc private func showSettings() {
+        if settings == nil {
+            let panel = NSWindow(contentViewController: NSHostingController(rootView: PreferencesView()))
+            panel.title = "Photo Signal Settings"
+            panel.isReleasedWhenClosed = false
+            panel.center()
+            settings = panel
+        }
+        settings?.makeKeyAndOrderFront(nil)
+    }
     let viewer = MetadataViewer()
     let searchWindow = SearchWindow()
     let cloudWindow = CloudIndexWindow()
@@ -11,7 +25,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let status = NSTextField(wrappingLabelWithString: "Create a private inventory of photos and videos visible to PhotoKit. No images are downloaded or changed. Shared-library coverage will need comparison with Photos.")
     let button = NSButton(title: "Allow Photos Access & Inventory", target: nil, action: nil)
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Diagnostics.logger.info("Viewer started")
         let menu = NSMenu(), appMenu = NSMenu(), root = NSMenuItem()
+        appMenu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
         appMenu.addItem(withTitle: "Open Indexer", action: #selector(showIndexer), keyEquivalent: "i").target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Photo Signal", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -25,7 +41,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ("Browse indexed photos", #selector(showOctober)),
             ("Open Photo Signal Indexer", #selector(showIndexer)),
             ("Search the full catalog", #selector(showSearch)),
-            ("Library profile", #selector(showProfile))
+            ("Library profile", #selector(showProfile)),
+            ("Settings…", #selector(showSettings))
         ]
         for (n, control) in controls.enumerated() {
             let item = NSButton(title: control.0, target: self, action: control.1)
@@ -242,19 +259,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
 }
-signal(SIGPIPE, SIG_IGN)
-umask(0o077)
-if CommandLine.arguments.contains("--ocr-worker") {
-    OCRWorker.serve()
-    exit(0)
+
+@MainActor package func launchViewer() {
+    signal(SIGPIPE, SIG_IGN)
+    umask(0o077)
+    if CommandLine.arguments.contains("--ocr-worker") {
+        OCRWorker.serve()
+        exit(0)
+    }
+    if CommandLine.arguments.contains("--ocr-self-test") {
+        let result = OCRWorkerClient().testRecovery()
+        if let data = try? JSONSerialization.data(withJSONObject: result), let text = String(data: data, encoding: .utf8) { print(text) }
+        exit((result["passed"] as? Bool) == true ? 0 : 1)
+    }
+    let app = NSApplication.shared
+    let delegate = AppDelegate()
+    app.delegate = delegate
+    app.setActivationPolicy(.regular)
+    withExtendedLifetime(delegate) { app.run() }
 }
-if CommandLine.arguments.contains("--ocr-self-test") {
-    let result = OCRWorkerClient().testRecovery()
-    if let data = try? JSONSerialization.data(withJSONObject: result), let text = String(data: data, encoding: .utf8) { print(text) }
-    exit((result["passed"] as? Bool) == true ? 0 : 1)
-}
-let app = NSApplication.shared
-let delegate = AppDelegate()
-app.delegate = delegate
-app.setActivationPolicy(.regular)
-app.run()

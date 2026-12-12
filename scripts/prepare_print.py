@@ -21,6 +21,7 @@ from PIL import Image, ImageChops, ImageCms, ImageDraw, ImageOps, ImageStat
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "tools/print"
+PRINT_CACHE = Path.home() / "Library/Caches/PhotoSignalBuild/print"
 BASE = Path.home() / "Library/Application Support/PhotoSignal"
 SRGB = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
 
@@ -72,7 +73,7 @@ def framing(image, faces):
     preview.thumbnail((384, 384))
     command = ["node", str(TOOLS / "crop.cjs"), str(preview.width), str(preview.height),
                str(across), str(down), json.dumps(faces)]
-    result = subprocess.run(command, input=preview.convert("RGBA").tobytes(), capture_output=True)
+    result = subprocess.run(command, env={**os.environ, "NODE_PATH": str(PRINT_CACHE / "node_modules")}, input=preview.convert("RGBA").tobytes(), capture_output=True)
     if result.returncode:
         raise RuntimeError(result.stderr.decode())
     box = json.loads(result.stdout)
@@ -316,18 +317,18 @@ def main(argv=None):
     edits = json.loads(args.edits.read_text()) if args.edits else {}
     if (args.auto or args.edits) and not shutil.which("rawtherapee-cli"):
         parser.error("RawTherapee editing requires rawtherapee-cli on PATH")
-    if not shutil.which("node") or not (TOOLS / "node_modules/smartcrop/package.json").is_file():
-        parser.error("Smartcrop requires Node.js and `npm ci --prefix tools/print`")
+    if not shutil.which("node") or not any((root / "node_modules/smartcrop/package.json").is_file() for root in (PRINT_CACHE, TOOLS)):
+        parser.error("Smartcrop requires Node.js and `zsh scripts/setup-print.sh`")
     if args.edits and set(edits) != {f"{rank:03d}" for rank, _, _ in picks}:
         parser.error("Provide an edit for each selected rank")
     folder = args.output.resolve()
     folder.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=folder.parent) as work:
+    with tempfile.TemporaryDirectory() as work:
         staging = Path(work)
         ids = staging / "ids.json"
         ids.write_text(json.dumps([asset for _, _, asset in picks]))
         helper = staging / "print-sources"
-        module_cache = ROOT / "build/print-tools/module-cache"
+        module_cache = PRINT_CACHE / "module-cache"
         module_cache.mkdir(parents=True, exist_ok=True)
         subprocess.run(["swiftc", "-module-cache-path", str(module_cache),
                         str(TOOLS / "PrintSources.swift"), "-Xlinker", "-sectcreate",
@@ -362,7 +363,11 @@ def main(argv=None):
         if not jpeg_only:
             proof(out, rows)
             (out / "manifest.json").write_text(json.dumps(rows, indent=2))
-        out.rename(folder)
+        # Only finished derivatives may enter a user-selected destination.
+        with tempfile.TemporaryDirectory(dir=folder.parent) as destination:
+            publish = Path(destination) / "finished"
+            shutil.copytree(out, publish)
+            publish.rename(folder)
     print(folder if jpeg_only else folder / "index.html")
 
 
