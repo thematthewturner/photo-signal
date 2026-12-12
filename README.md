@@ -15,7 +15,9 @@ The viewer can be closed while the indexer works. A new indexer installation sta
 
 ## Build and install locally
 
-Requires macOS, Xcode Command Line Tools, and Python 3.10+.
+Requires macOS 14+, Swift 6 Command Line Tools and Python 3.10+. One SwiftPM package builds both products. The core and entry points use Swift 6. The compatibility target keeps existing windows available during migration. Products and compiler output default to `~/Library/Caches/PhotoSignalBuild`.
+
+Before installation, quit both apps and verify a backup of both bundles, the catalog and saved browser selections. The installer’s previous-bundle copies do not back up catalog data.
 
 ```sh
 zsh scripts/setup-runtime.sh
@@ -43,7 +45,7 @@ Installation keeps the previous app bundles as `.previous` copies in `~/Applicat
 
 1. Open Photo Signal Indexer and choose **Watch latest photos**, or **Backfill history…** for older years.
 2. Approve macOS Photos access for the indexer. The viewer needs its own Photos permission when creating albums.
-3. The Fireworks API credential must exist in your login Keychain as generic-password service `photosignal-fireworks`. Use Keychain Access; do not paste credentials into the repo, terminal history or an issue.
+3. The Fireworks API credential must exist in your login Keychain as generic-password service `photosignal-fireworks`. Use Photo Signal → Settings → Save to Keychain or Keychain Access; do not paste credentials into the repo, terminal history or an issue.
 4. Open Photo Signal to browse. Use the indexed-month picker and **Refresh snapshot** to see new results. On a brand-new catalog, complete the first indexed month and build its snapshot with the command below.
 
 ```sh
@@ -59,15 +61,15 @@ The script/folder retain their prototype names for compatibility; the viewer sup
 On macOS, install RawTherapee with its `rawtherapee-cli` on PATH, Node.js, and the Photo Signal Python runtime. Install the crop dependency once from the checkout:
 
 ```sh
-npm ci --prefix tools/print
+zsh scripts/setup-print.sh
 ```
 
 Edit the ten highest-ranked photos from an existing Best of the Year gallery:
 
 ```sh
 "$HOME/Library/Application Support/PhotoSignal/benchmark-venv/bin/python" scripts/prepare_print.py \
-  --year 2026 --limit 10 --auto --output build/print-auto-2026-top10
-open build/print-auto-2026-top10
+  --year 2026 --limit 10 --auto --output "$HOME/Pictures/print-auto-2026-top10"
+open "$HOME/Pictures/print-auto-2026-top10"
 ```
 
 To rank and edit in one run, add `--prepare-prints <new-folder>` to `scripts/rank_yearly_photos.py` with `--year`, the desired ranking options, and `--limit`. Add `--month 7` to rank only July photos. For a score-based batch, use `--min-score 65 --no-variety` and a high enough `--limit`. This keeps score order, removes matching catalog hashes and visually similar copies, and omits the day and scene variety caps. For an existing gallery saved outside the default `profile/best-of-<year>.html` location, pass `--gallery <file>` to the print command.
@@ -97,6 +99,7 @@ Collections remain local. Creating an Apple Photos album requires selecting resu
 
 ```sh
 python3 -m unittest discover -s tests
+swift run --scratch-path "$HOME/Library/Caches/PhotoSignalBuild/swift" CoreChecks
 zsh scripts/build-products.sh
 ```
 
