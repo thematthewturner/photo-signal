@@ -4,9 +4,14 @@ import Foundation
 @main
 struct ConsentChecks {
     static func main() throws {
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--crash-ledger-test" {
+            try crashLedgerChild(root: URL(fileURLWithPath: CommandLine.arguments[2]))
+            return
+        }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
+        try checkLedger(root: root.appendingPathComponent("ledger"))
         let report = try Diagnostics(base: root).report()
         let fields = try JSONSerialization.jsonObject(with: report) as? [String: Any]
         precondition(Set(fields!.keys) == ["format", "productVersion", "runtimeAvailable", "catalogPresent", "snapshotPresent"])
