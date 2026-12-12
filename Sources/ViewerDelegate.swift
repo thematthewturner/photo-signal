@@ -5,6 +5,8 @@ import Photos
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var window: NSWindow!
+    @MainActor private lazy var library = LibraryWindow()
+    @MainActor @objc private func showLibrary() { library.show() }
     private var settings: NSWindow?
 
     @objc private func showSettings() {
@@ -27,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         Diagnostics.logger.info("Viewer started")
         let menu = NSMenu(), appMenu = NSMenu(), root = NSMenuItem()
+        appMenu.addItem(withTitle: "Library", action: #selector(showLibrary), keyEquivalent: "1").target = self
         appMenu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
         appMenu.addItem(withTitle: "Open Indexer", action: #selector(showIndexer), keyEquivalent: "i").target = self
         appMenu.addItem(.separator())
@@ -38,7 +41,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         status.stringValue = "Your photos, easier to find. Browse indexed months, inspect what AI collected, and turn a prompt into an album proposal. Photo Signal Indexer handles background work separately. Start there if this is your first run."
         window.contentView?.addSubview(status)
         let controls: [(String, Selector)] = [
-            ("Browse indexed photos", #selector(showOctober)),
+            ("Library", #selector(showLibrary)),
+            ("Browse, curate and create albums", #selector(showOctober)),
             ("Open Photo Signal Indexer", #selector(showIndexer)),
             ("Search the full catalog", #selector(showSearch)),
             ("Library profile", #selector(showProfile)),

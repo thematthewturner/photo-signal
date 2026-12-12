@@ -1,0 +1,55 @@
+import CryptoKit
+import Foundation
+import PhotoSignalCore
+import SQLite3
+import CoreGraphics
+import ImageIO
+
+func checkLibrary(root: URL) throws {
+    let library = Library(base: root)
+    let month = "2000-01"
+    let folder = root.appendingPathComponent("cloud-index/" + month)
+    let images = root.appendingPathComponent("sandbox-cache/2000-01/images-768")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
+    let preview = images.appendingPathComponent("test.jpg")
+    let destination = CGImageDestinationCreateWithURL(preview as CFURL, "public.jpeg" as CFString, 1, nil)!
+    let image = CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    CGImageDestinationAddImage(destination, image.makeImage()!, nil)
+    precondition(CGImageDestinationFinalize(destination))
+    let hash = SHA256.hash(data: try Data(contentsOf: preview)).map { String(format: "%02x", $0) }.joined()
+    func write(_ url: URL, _ sql: String) {
+        var db: OpaquePointer?
+        precondition(sqlite3_open(url.path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        precondition(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+    }
+    write(root.appendingPathComponent("catalog.sqlite"), """
+        CREATE TABLE assets(asset_id TEXT PRIMARY KEY,created_at,favorite,width,height,media_type,active,modified_at);
+        CREATE TABLE semantic_metadata(asset_id TEXT PRIMARY KEY,source_modified_at,input_sha256,classification_json);
+        CREATE VIRTUAL TABLE search_fts USING fts5(asset_id UNINDEXED,text);
+        INSERT INTO assets VALUES('a','2000-01-02',1,8,8,1,1,'v1'),('b','2000-01-01',0,8,8,1,1,'v2');
+        INSERT INTO semantic_metadata SELECT asset_id,'v1','\(hash)','{"caption":"blue"}' FROM assets;
+        INSERT INTO search_fts SELECT asset_id,'blue' FROM assets;
+        """)
+    write(folder.appendingPathComponent("run.sqlite"), """
+        CREATE TABLE jobs(asset_id,active,status,path,input_sha256,source_modified_at,analysis_input_sha256);
+        INSERT INTO jobs VALUES('a',1,'success','/unused/images-768/test.jpg','\(hash)','v1',NULL),
+                               ('b',1,'success','/unused/images-768/test.jpg','\(hash)','v1',NULL);
+        """)
+    let months = try library.months()
+    precondition(months == [month])
+    let results = try library.page(month: month, query: "blue", favorites: true)
+    precondition(results.map(\.id) == ["a"])
+    let all = try library.page(month: month, query: "", favorites: false)
+    precondition(all == results)
+    let invalid = try library.page(month: month, query: "' OR 1=1 --", favorites: false)
+    precondition(invalid.isEmpty)
+    _ = try library.thumbnail(results[0], month: month, size: 128)
+    try Data("corrupt".utf8).write(to: preview)
+    do {
+        _ = try library.thumbnail(results[0], month: month, size: 128)
+        fatalError("Unexpected preview")
+    } catch CatalogIssue.invalid {}
+}

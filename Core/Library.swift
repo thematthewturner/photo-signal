@@ -1,0 +1,106 @@
+import Foundation
+import CryptoKit
+import SQLite3
+import ImageIO
+
+package struct Photo: Identifiable, Sendable, Hashable {
+    package let id: String
+    package let date: String
+    package let favorite: Bool
+    package let caption: String
+    package let width: Int
+    package let height: Int
+    let path: String
+    let hash: String
+}
+
+package struct Library: Sendable {
+    let base: URL
+    package init(base: URL) { self.base = base }
+
+    package func months() throws -> [String] {
+        let directory = base.appendingPathComponent("cloud-index")
+        if !FileManager.default.fileExists(atPath: directory.path) { return [] }
+        return try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            .filter { name in
+                validMonth(name) && FileManager.default.fileExists(atPath: directory.appendingPathComponent(name + "/run.sqlite").path)
+            }.sorted(by: >)
+    }
+
+    private func validMonth(_ month: String) -> Bool {
+        month.range(of: #"^[0-9]{4}-(0[1-9]|1[0-2])$"#, options: .regularExpression) != nil && month.count == 7
+    }
+
+    /// Return only the requested window of display fields. Keep large JSON out of the UI model.
+    package func page(month: String, query: String, favorites: Bool, offset: Int = 0) throws -> [Photo] {
+        guard validMonth(month), offset >= 0, query.count <= 500 else { throw CatalogIssue.invalid }
+        let run = base.appendingPathComponent("cloud-index/\(month)/run.sqlite")
+        let catalog = base.appendingPathComponent("catalog.sqlite")
+        var photos: [Photo] = []
+        try CatalogReader.read(run) { reader in
+            guard FileManager.default.fileExists(atPath: catalog.path),
+                  try catalog.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
+                throw CatalogIssue.missing
+            }
+            guard let path = realpath(catalog.path, nil) else { throw CatalogIssue.missing }
+            defer { free(path) }
+            try reader.rows("ATTACH DATABASE ? AS library", parameters: [String(cString: path)]) { _ in }
+            guard sqlite3_db_readonly(reader.db, "library") == 1 else { throw CatalogIssue.unsafePath }
+            var conditions = ["j.active=1", "j.status='success'", "a.active=1", "a.media_type=1",
+                              "j.source_modified_at IS a.modified_at", "s.source_modified_at IS a.modified_at",
+                              "s.input_sha256=coalesce(j.analysis_input_sha256,j.input_sha256)"]
+            var parameters = [String]()
+            if favorites { conditions.append("a.favorite=1") }
+            let tokens = query.split { !$0.isLetter && !$0.isNumber }
+            if !tokens.isEmpty {
+                conditions.append("a.asset_id IN (SELECT asset_id FROM library.search_fts WHERE search_fts MATCH ?)")
+                parameters.append(tokens.map { "\"" + $0 + "\"" }.joined(separator: " AND "))
+            } else if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
+            parameters.append(String(offset))
+            try reader.rows("""
+                SELECT a.asset_id,a.created_at,a.favorite,a.width,a.height,j.path,j.input_sha256,
+                       json_extract(s.classification_json,'$.caption')
+                FROM jobs j JOIN library.assets a USING(asset_id)
+                JOIN library.semantic_metadata s USING(asset_id)
+                WHERE \(conditions.joined(separator: " AND "))
+                ORDER BY a.created_at DESC,a.asset_id LIMIT 200 OFFSET ?
+                """, parameters: parameters) { row in
+                try Task.checkCancellation()
+                func text(_ index: Int32) -> String {
+                    sqlite3_column_text(row, index).map { String(cString: $0) } ?? ""
+                }
+                photos.append(Photo(id: text(0), date: text(1), favorite: sqlite3_column_int(row, 2) != 0,
+                                    caption: text(7), width: Int(sqlite3_column_int(row, 3)),
+                                    height: Int(sqlite3_column_int(row, 4)), path: text(5), hash: text(6)))
+            }
+        }
+        return photos
+    }
+
+    package func thumbnail(_ photo: Photo, month: String, size: Int) throws -> CGImage {
+        guard validMonth(month), (1...768).contains(size) else { throw CatalogIssue.invalid }
+        // Resolve historical absolute paths within the active copy, never the source catalog.
+        let file = URL(fileURLWithPath: photo.path)
+        guard file.deletingLastPathComponent().lastPathComponent == "images-768",
+              file.pathExtension.lowercased() == "jpg" else { throw CatalogIssue.unsafePath }
+        let cache = base.appendingPathComponent("sandbox-cache/\(month)/images-768")
+        let local = cache.appendingPathComponent(file.lastPathComponent)
+        guard local.resolvingSymlinksInPath().path == base.resolvingSymlinksInPath()
+            .appendingPathComponent("sandbox-cache/\(month)/images-768/\(file.lastPathComponent)").path else {
+            throw CatalogIssue.unsafePath
+        }
+        let handle = try FileHandle(forReadingFrom: local)
+        defer { try? handle.close() }
+        let limit = 4 * 1024 * 1024
+        guard let data = try handle.read(upToCount: limit + 1), data.count <= limit,
+              SHA256.hash(data: data).map({String(format: "%02x", $0)}).joined() == photo.hash,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: size
+              ] as CFDictionary) else { throw CatalogIssue.invalid }
+        return image
+    }
+}
