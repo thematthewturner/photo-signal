@@ -1,3 +1,4 @@
+import PhotoSignalCore
 import Cocoa
 import Photos
 import CryptoKit

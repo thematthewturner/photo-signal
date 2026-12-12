@@ -23,7 +23,7 @@ def main():
         plist.unlink(missing_ok=True);print('Login startup removed. Photo catalog preserved.');return
     apps=Path.home()/'Applications';apps.mkdir(exist_ok=True)
     for name in ([] if a.login_only else ['Photo Signal','Photo Signal Indexer']):
-        src=ROOT/'build/products'/f'{name}.app'
+        src=Path(os.environ.get('PHOTOSIGNAL_PRODUCTS_DIR',Path.home()/'Library/Caches/PhotoSignalBuild/products'))/f'{name}.app'
         dst=apps/src.name; staged=apps/(src.name+'.installing');backup=apps/(src.name+'.previous')
         if staged.exists():shutil.rmtree(staged)
         shutil.copytree(src,staged,copy_function=shutil.copy)

@@ -1,3 +1,4 @@
+import PhotoSignalCore
 import Foundation
 
 @main
@@ -6,6 +7,12 @@ struct ConsentChecks {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
+        let report = try Diagnostics(base: root).report()
+        let fields = try JSONSerialization.jsonObject(with: report) as? [String: Any]
+        precondition(Set(fields!.keys) == ["format", "productVersion", "runtimeAvailable", "catalogPresent", "snapshotPresent"])
+        precondition(!String(decoding: report, as: UTF8.self).contains(root.path))
+        precondition(FireworksCredential.service == "photosignal-fireworks")
+        try checkInspection(root: root)
         let file = root.appendingPathComponent("settings.json")
         var consent = IndexConsent(file: file)
         precondition(consent.saved().mode == "paused")
