@@ -46,11 +46,20 @@ func checkBatch(root: URL) async throws {
         _ = try await NativeIndex.run(base: root, month: month, contract: changed, transport: service, authorized: { true })
         fatalError("Mismatched pipeline reused")
     } catch IndexIssue.incompatible {}
+    // A regenerated preview can change even when the asset timestamp is stable.
+    try (bytes + Data([0])).write(to: image)
+    let drift = try await index(true)
+    let driftCalls = await service.calls
+    precondition(drift == .gaps && driftCalls == 1)
+    try bytes.write(to: image)
     try prepare(favorite: false, version: "changed")
     let review = try await index(true)
     let visible = try library.page(month: month, query: "", favorites: false)
     let after = await service.calls
     precondition(review == .gaps && visible.isEmpty && after == 1)
+    try NativeIndex.retireEmptyMonth(base: root, month: month, contract: contract)
+    let empty = try library.page(month: month, query: "", favorites: false)
+    precondition(empty.isEmpty)
     try CatalogUpgrade.rehearse(in: root)
     let inspection = try CatalogInspection(copy: root)
     precondition(inspection.attempts == 1 && inspection.assets == 1 && inspection.held == 0)

@@ -2,7 +2,7 @@ import Cocoa
 
 final class IndexerDelegate: NSObject, NSApplicationDelegate {
     let coordinator = HistoryIndexer()
-    func applicationDidFinishLaunching(_ notification: Notification) {
+    @MainActor func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         coordinator.openViewer = {
             let url = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("Photo Signal.app")

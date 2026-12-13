@@ -96,8 +96,9 @@ package enum NativeIndex {
                         guard let id = Store.text(row, 0), let input = versions[id],
                               input.version == Store.text(row, 1),
                               let previous = Store.text(row, 2),
-                              input.version != nil || input.preview == previous,
-                              let raw = Store.text(row, 3), let analyzed = Store.text(row, 4) else { return }
+                              input.preview == previous,
+                              let raw = Store.text(row, 3), let analyzed = Store.text(row, 4),
+                              analyzed == input.preview else { return }
                         let value = try ledger.contract.validate(raw)
                         saved[id] = Saved(value: value, analyzed: analyzed, source: month.lastPathComponent)
                     }
@@ -216,5 +217,18 @@ package enum NativeIndex {
         let counts = try report(ledger, phase: "finishing", people: labels != nil, reused: saved.count)
         let gaps = ["unknown","failed","unavailable"].contains { counts[$0, default: 0] > 0 }
         return try finish(gaps || labels == nil ? .gaps : .complete)
+    }
+}
+
+extension NativeIndex {
+    /// Keep historical attempts and previews. Only remove the old month from
+    /// active browse results after an authoritative PhotoKit scan.
+    package static func retireEmptyMonth(base: URL, month: String, contract: IndexContract) throws {
+        let ledger = try IndexLedger(base: base, month: month, contract: contract)
+        guard !ledger.interrupted else { throw IndexIssue.interrupted }
+        try ledger.store.transaction {
+            try ledger.store.script("UPDATE jobs SET active=0 WHERE active=1")
+        }
+        _ = try report(ledger, phase: "complete", people: true, reused: 0)
     }
 }

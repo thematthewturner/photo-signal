@@ -7,7 +7,6 @@ import CryptoKit
 final class HistoryIndexer: NSObject {
     private var item: NSStatusItem!
     private var timer: Timer?
-    private var worker: Process?
     private let requestConcurrency = 1
     private lazy var consent = IndexConsent(file: settingsURL)
     private var busy = false
@@ -37,7 +36,8 @@ final class HistoryIndexer: NSObject {
     private let statusLine = NSTextField(wrappingLabelWithString: "")
     private let progressBar = NSProgressIndicator()
     var openViewer: (() -> Void)?
-    func install() {
+    @MainActor private lazy var login = IndexerLogin()
+    @MainActor func install() {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         processLock = open(folder.appendingPathComponent("agent.lock").path, O_CREAT | O_RDWR, 0o600)
         guard processLock >= 0, flock(processLock, LOCK_EX | LOCK_NB) == 0 else { NSApp.terminate(nil); return }
@@ -57,11 +57,16 @@ final class HistoryIndexer: NSObject {
         for (label, action) in [("Resume history",#selector(resumeHistory)),("Watch latest photos",#selector(watchLatest)),("Backfill history…",#selector(backfillHistory)),("Pause after current work",#selector(pause)),("Show indexing status",#selector(showStatus)),("Open Photo Signal",#selector(showViewer)),("Open checkpoint files",#selector(openFiles)),("Quit Indexer",#selector(quit))] {
             let entry=NSMenuItem(title:label,action:action,keyEquivalent:"");entry.target=self;menu.addItem(entry)
         }
+        menu.insertItem(login.menuItem, at: max(0, menu.numberOfItems - 1))
         item.menu = menu
+        NotificationCenter.default.addObserver(self, selector: #selector(syncLogin),
+                                               name: NSApplication.didBecomeActiveNotification, object: nil)
         timer=Timer.scheduledTimer(withTimeInterval:5,repeats:true) { [weak self] _ in self?.tick() }
         refresh()
         if settings.mode == "watching" { start(backfill: settings.backfill) }
     }
+
+    @MainActor @objc private func syncLogin() { login.sync() }
 
     private func start(backfill requested: Bool) {
         guard !busy, quitCompletion == nil else { return }
@@ -91,7 +96,7 @@ final class HistoryIndexer: NSObject {
         start(backfill: true)
     }
     private func tick() {
-        refresh()
+        if busy { refresh() }
         if mode == "watching", !busy, quitCompletion == nil, Date() >= nextScan { resume() }
     }
     func prepareToQuit(_ completion: @escaping () -> Void) {
@@ -133,7 +138,7 @@ final class HistoryIndexer: NSObject {
             return
         }
         busy=true;stateLock.lock();stop=false;stateLock.unlock()
-        DispatchQueue.global(qos:.utility).async {
+        Task.detached(priority: .utility) { [self] in
             defer { DispatchQueue.main.async {
                 self.busy = false; self.refresh()
                 self.finishQuit()
@@ -142,7 +147,12 @@ final class HistoryIndexer: NSObject {
             guard fd>=0 else {self.mode = "paused"; self.set("failed","Could not open history lock");return};defer{close(fd)}
             guard flock(fd,LOCK_EX|LOCK_NB)==0 else {self.set("waiting","History is running in another Photo Signal instance");return}
             guard PHPhotoLibrary.authorizationStatus(for:.readWrite) == .authorized else {self.mode = "paused"; self.set("attention","Full Photos access is required for complete historical coverage. Open Photos privacy settings.");return}
-            do {try self.run()} catch {self.mode = "paused";self.set("failed",error.localizedDescription)}
+            do { try await self.run() }
+            catch {
+                self.mode = "paused"
+                Diagnostics.logger.error("Indexer paused after a worker failure")
+                self.set("failed", "Indexing stopped. Check Photos access, Keychain, available space and the catalog before resuming.")
+            }
         }
     }
     @objc func pause() {
@@ -155,7 +165,6 @@ final class HistoryIndexer: NSObject {
     private func requestStop() {
         stateLock.lock()
         stop = true
-        if let worker, worker.isRunning { worker.terminate() }
         stateLock.unlock()
         if let month=state["month"] as? String {let path=base.appendingPathComponent("cloud-index/\(month)/pause");try? Data().write(to:path)}
         state["phase"]=busy ? "pausing" : "paused";state["message"]=busy ? "Finishing current preview and active request; no new batch will start." : "Paused. No new photos or API requests will start.";save();refresh()
@@ -199,9 +208,9 @@ final class HistoryIndexer: NSObject {
         if progressBar.isIndeterminate { progressBar.startAnimation(nil) } else { progressBar.stopAnimation(nil) }
         progressBar.doubleValue = total > 0 ? ((c["success"] as? NSNumber)?.doubleValue ?? 0) / total : 0
         let completed=state["completed_months"] as? [String] ?? [],gaps=state["gaps"] as? [String] ?? []
-        text.string="PHOTO SIGNAL INDEXER\n\n\(title.title)\n\(counts.title)\n\(usage.title)\n\n\(state["message"] as? String ?? "")\n\nInput tokens: \(input) · Output tokens: \(output)\nCompleted months: \(completed.count)\nMonths with gaps: \(gaps.joined(separator:", "))\n\n100 new requests per batch · up to \(requestConcurrency) concurrent requests · $35 cumulative indexing cap\nMissing previews download from iCloud. Rendered 768px previews go to Fireworks. Names, dates and GPS stay local. Videos excluded.\n\nClose this window to continue from the menu bar. Pause persists across restarts. Quit drains active requests. Watching checks every 15 minutes while awake. Login startup can be installed separately.\n\nSaved monthly telemetry:\n" + (String(data:(try? JSONSerialization.data(withJSONObject:progress,options:[.prettyPrinted,.sortedKeys])) ?? Data(),encoding:.utf8) ?? "—")
+        text.string="PHOTO SIGNAL INDEXER\n\n\(title.title)\n\(counts.title)\n\(usage.title)\n\n\(state["message"] as? String ?? "")\n\nInput tokens: \(input) · Output tokens: \(output)\nCompleted months: \(completed.count)\nMonths with gaps: \(gaps.joined(separator:", "))\n\n100 new requests per batch · up to \(requestConcurrency) concurrent requests · $35 cumulative indexing cap\nMissing previews download from iCloud. Rendered 768px previews go to Fireworks. Names, dates and GPS stay local. Videos excluded.\n\nClose this window to continue from the menu bar. Pause persists across restarts. Quit drains active requests. Watching checks every 15 minutes while awake. Choose Open at Login to start this app automatically.\n\nSaved monthly telemetry:\n" + (String(data:(try? JSONSerialization.data(withJSONObject:progress,options:[.prettyPrinted,.sortedKeys])) ?? Data(),encoding:.utf8) ?? "—")
     }
-    private func run() throws {
+    private func run() async throws {
         set("scanning","Reading photo dates to prepare the remaining months…")
         let options=PHFetchOptions();options.includeHiddenAssets=false;options.predicate=NSPredicate(format:"mediaType == %d",PHAssetMediaType.image.rawValue)
         if !backfill, let cutoff = Calendar.current.date(byAdding: .month, value: -4, to: Date()) {
@@ -214,71 +223,114 @@ final class HistoryIndexer: NSObject {
         for i in 0..<assets.count {let a=assets.object(at:i);if let date=a.creationDate {let m=formatter.string(from:date);if m <= currentMonth {byMonth[m,default:[]].append(a)}}}
         var done=Set(state["completed_months"] as? [String] ?? []),gaps=Set(state["gaps"] as? [String] ?? [])
         let earliest = backfill ? (state["backfill_start_year"] as? String ?? "2025") + "-01" : recentFloor
-        let months=byMonth.keys.filter{$0>=earliest}.sorted(by:>);state["earliest_month"]=earliest;state["total_months"]=months.count;state["eligible_photos"]=months.reduce(0){$0+(byMonth[$1]?.count ?? 0)};save()
         var fingerprints = state["month_fingerprints"] as? [String: String] ?? [:]
-        let concurrency = requestConcurrency
+        let months = AssetRevision.months(found: Set(byMonth.keys), recorded: Set(fingerprints.keys),
+                                          from: earliest, through: currentMonth)
+        state["earliest_month"] = earliest
+        state["total_months"] = months.count
+        state["eligible_photos"] = months.reduce(0) { $0 + (byMonth[$1]?.count ?? 0) }
+        save()
+        guard let prompt = Bundle.main.url(forResource: "photo-classification-prompt", withExtension: "txt"),
+              let schema = Bundle.main.url(forResource: "photo-classification.schema", withExtension: "json") else {
+            throw ServiceFailure.invalidContract
+        }
+        let contract = try IndexContract(prompt: Data(contentsOf: prompt), schema: Data(contentsOf: schema))
         for month in months {
-            let ordered = byMonth[month]!.sorted { $0.localIdentifier < $1.localIdentifier }
-            let signature = ordered.map { $0.localIdentifier + "|" + String(($0.modificationDate ?? .distantPast).timeIntervalSince1970) + "|" + String($0.isFavorite) }.joined(separator: "\n")
-            let fingerprint = SHA256.hash(data: Data(signature.utf8)).map { String(format: "%02x", $0) }.joined()
+            let current = byMonth[month] ?? []
+            let fingerprint = AssetRevision.fingerprint(current.map {
+                AssetRevision(id: $0.localIdentifier, modified: $0.modificationDate, favorite: $0.isFavorite)
+            })
             if fingerprints[month] == fingerprint { continue }
+            if stopped() { break }
+            guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized else {
+                throw IndexIssue.consent
+            }
+            if current.isEmpty {
+                // A full fetch, still authorized, is required to retire the last member.
+                // An entirely empty library may indicate a library switch or access loss.
+                guard assets.count > 0 else { throw IndexIssue.review }
+                try NativeIndex.retireEmptyMonth(base: base, month: month, contract: contract)
+                fingerprints[month] = fingerprint
+                state["month_fingerprints"] = fingerprints
+                done.remove(month)
+                gaps.remove(month)
+                state["completed_months"] = done.sorted()
+                state["gaps"] = gaps.sorted()
+                save()
+                continue
+            }
             if stopped(){break};state["month"]=month;set("exporting","Preparing \(month) previews; older months follow automatically.")
             let source=base.appendingPathComponent("sandbox-cache/\(month)")
-            try export(month,byMonth[month]!.sorted{($0.creationDate ?? .distantPast)<($1.creationDate ?? .distantPast)},source)
+            try export(month,current.sorted{($0.creationDate ?? .distantPast)<($1.creationDate ?? .distantPast)},source)
             if stopped(){break}
             if !SandboxExport.recoverMissing(month:month,base:source,progress:{note in self.set("downloading",note)},shouldStop:{self.stopped()}) {if stopped(){break};throw NSError(domain:"PhotoSignal",code:1,userInfo:[NSLocalizedDescriptionKey:"iCloud recovery failed for \(month). See checkpoint files."])}
             if stopped(){break}
+            let path = base.appendingPathComponent("cloud-index/\(month)")
+            try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            let marker = path.appendingPathComponent("pause")
+            if FileManager.default.fileExists(atPath: marker.path) { try FileManager.default.removeItem(at: marker) }
+            try refreshPeople(month: month, source: source, directory: path)
             repeat {
-                set("indexing","\(month): processing the next batch of up to 100 photos. Up to \(concurrency) requests at a time.")
+                if stopped() { break }
+                set("indexing", "\(month) · processing up to 100 photos, one request at a time.")
                 try checkSpace()
-                let result = try launch(month, concurrency: concurrency)
-                let phase = result["phase"] as? String ?? "attention"
-                if stopped(){break}
-                if phase == "batch_complete" { continue }
-                if phase=="complete" || phase=="complete_with_gaps" {fingerprints[month] = fingerprint;state["month_fingerprints"] = fingerprints;done.insert(month);if phase=="complete_with_gaps"{gaps.insert(month)};state["completed_months"]=done.sorted();state["gaps"]=gaps.sorted();save();break}
-                mode = "paused"; set(phase,"Paused at \(month): \(phase). A request failure or budget limit need review. Choose Resume history to continue; uncertain photos are skipped.");return
+                let phase = try await NativeIndex.run(base: base, month: month, contract: contract) { [weak self] in
+                    guard let self else { return false }
+                    return self.mode == "watching" && !self.stopped()
+                        && PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized
+                        && !FileManager.default.fileExists(atPath: marker.path)
+                }
+                if stopped() { break }
+                switch phase {
+                case .more: continue
+                case .complete, .gaps:
+                    fingerprints[month] = fingerprint
+                    state["month_fingerprints"] = fingerprints
+                    done.insert(month)
+                    if phase == .gaps { gaps.insert(month) } else { gaps.remove(month) }
+                    state["completed_months"] = done.sorted()
+                    state["gaps"] = gaps.sorted()
+                    save()
+                default:
+                    mode = "paused"
+                    set(phase.rawValue, "Paused at \(month). Check access, budget and requests needing review. Uncertain requests keep their reservations.")
+                    return
+                }
+                break
             } while !stopped()
         }
         if !stopped(), backfill { backfill = false }
         set(stopped() ? "paused":"watching",stopped() ? "Checkpoint saved. Resume skips completed work.":"Up to date for the requested range. Watching recent photos every 15 minutes. Videos excluded.")
     }
-    private func launch(_ month: String, concurrency: Int) throws -> [String: Any] {
-        let path=base.appendingPathComponent("cloud-index/\(month)");try FileManager.default.createDirectory(at:path,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
-        let p = Process()
-        guard let script = Bundle.main.url(forResource: "cloud_index", withExtension: "py") else {
-            throw CocoaError(.fileNoSuchFile)
+    /// Local-only import. The worker reads existing Apple associations and
+    /// publishes a manifest-bound cache. It never receives the API key.
+    private func refreshPeople(month: String, source: URL, directory: URL) throws {
+        let cache = directory.appendingPathComponent("apple-people.json")
+        let manifest = try Data(contentsOf: source.appendingPathComponent("manifest.jsonl"))
+        let digest = SHA256.hash(data: manifest).map { String(format: "%02x", $0) }.joined()
+        let cached = object(cache)
+        if cached["status"] as? String == "complete", cached["manifest_sha256"] as? String == digest { return }
+        let runtime = base.appendingPathComponent("benchmark-venv/bin/python")
+        guard FileManager.default.isExecutableFile(atPath: runtime.path),
+              let script = Bundle.main.url(forResource: "cloud_index", withExtension: "py"), !stopped() else { return }
+        set("apple_people", "Reading existing People labels on this Mac…")
+        let helper = Process()
+        helper.executableURL = runtime
+        helper.arguments = [script.path, "--month", month, "--people-worker"]
+        helper.standardOutput = FileHandle.nullDevice
+        helper.standardError = FileHandle.nullDevice
+        do { try helper.run() } catch { return }
+        let deadline = Date().addingTimeInterval(600)
+        while helper.isRunning {
+            if stopped() || Date() >= deadline {
+                helper.terminate()
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.25)
         }
-        p.executableURL = base.appendingPathComponent("benchmark-venv/bin/python")
-        p.arguments = [script.path, "--month", month, "--budget", "35", "--global-budget", "35",
-                       "--max-new", "100", "--concurrency", String(concurrency),
-                       "--parent-pid", String(getpid())]
-        p.qualityOfService = .utility
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError = FileHandle.nullDevice
-        stateLock.lock()
-        do {
-            guard !stop else { stateLock.unlock(); return ["phase": "paused"] }
-            let marker = path.appendingPathComponent("pause")
-            if FileManager.default.fileExists(atPath: marker.path) { try FileManager.default.removeItem(at: marker) }
-            try p.run()
-            worker = p
-            stateLock.unlock()
-        } catch {
-            stateLock.unlock()
-            throw error
-        }
-        p.waitUntilExit()
-        stateLock.lock()
-        worker = nil
-        stateLock.unlock()
-        if stopped() { return ["phase": "paused"] }
-        if p.terminationStatus != 0 {
-            throw NSError(domain: "PhotoSignal", code: 2, userInfo: [
-                NSLocalizedDescriptionKey: "Worker stopped. Check disk space, access and checkpoints before resuming."
-            ])
-        }
-        return object(path.appendingPathComponent("progress.json"))
     }
+
     private func scaled(_ cg:CGImage)->CGImage? {let scale=min(1,768.0/Double(max(cg.width,cg.height)));let w=max(1,Int(Double(cg.width)*scale)),h=max(1,Int(Double(cg.height)*scale));guard let context=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else{return nil};context.interpolationQuality = .high;context.draw(cg,in:CGRect(x:0,y:0,width:w,height:h));return context.makeImage()}
     private func checkSpace() throws {let a=try FileManager.default.attributesOfFileSystem(forPath:base.path);if (a[.systemFreeSize] as? NSNumber)?.int64Value ?? 0 < 2_147_483_648 {throw NSError(domain:"PhotoSignal.Space",code:1,userInfo:[NSLocalizedDescriptionKey:"Paused: less than 2 GB free disk space. Free space, then Resume; existing work is saved."])}}
     private func export(_ month:String,_ assets:[PHAsset],_ source:URL) throws {
