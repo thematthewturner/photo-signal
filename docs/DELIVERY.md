@@ -33,3 +33,24 @@ In Library, select multiple photos with Command-click or Shift. Save Collection 
 AI Search sends the typed question and fixed instructions after confirmation. Review proposed keywords and Favorites before applying. Names or locations typed into a question are part of the outgoing text. The model picker is for native text searches. Visual review uses GLM 5.3 Flash. Estimates use published Standard rates and approximate input sizes. Viewer requests are recorded separately in viewer-usage.sqlite, including unknown outcomes. Avoid resubmitting uncertain requests until billing is reconciled.
 
 Run CoreChecks with --ui-checks in a macOS graphical session to open an isolated synthetic Library. Checks cover grid loading, minimum-size action visibility in both appearances, empty and matching searches, cancellation of AI Search and Best Picks, saving and reopening a collection, and cancelling album creation. CoreChecks without that flag exercises synthetic transport and ledger faults. Neither run needs an API key. These tests do not establish real provider compatibility, successful Photos writes, full accessibility or parity with legacy saved browser state.
+
+## Phase 5 candidate a713b2d
+
+The [push workflow](https://github.com/thematthewturner/photo-signal/actions/runs/49163625041) passed. On macOS 27.2.1, the release build passed CoreChecks and the synthetic Library window checks through opening Highlights. Both bundles passed strict deep signature verification after copying to a private local build directory. These are ad hoc signatures for local evaluation. No installation, automatic indexing, paid requests or real photo changes are part of this verification. The full products still target the normal application support location and should only be exercised with an isolated account and copied data.
+
+Highlights offers a two-column yearly Top 25, a dark appearance, variety controls, keeper feedback and personalized ranking. Ratings can be imported from a training JSON or exported to a new file. Review unversioned matches carefully. Missing and conflicting references are skipped. Keep the original file for reconciliation. On synthetic examples, default scores were 92, 63 and 51 and fitted scores were 77.5, 48.55 and 25, matching the reference script. This does not establish matching results on the entire collection.
+
+Select Print from the grid or gallery. iCloud retrieval is opt-in per batch. The native proof uses the current render, checks for detected faces and offers full-frame fit. A verified 8×10 sRGB JPEG is written after approval. The summary reports skips, borders and resolution. Offline checks cover synthetic framing, missing or invalid data, insufficient resolution, color profile, exact duplicate output and cancellation. The native proof does not yet reproduce the optional RawTherapee edit, Smartcrop composition, or near-duplicate workflow. Keep the legacy tools. No real photo render was requested.
+
+### Search and window measurements
+
+Apple M2, macOS 27.2.1, 60 Hz maximum reported refresh, optimized CoreChecks. The synthetic benchmark now uses a real SHA-256 digest and a shared 16×8 JPEG. Run CoreChecks with --benchmark for query timing and --grid-benchmark in a graphical session for each window trial. Database creation precedes timing. Filesystem caches were not flushed. All measurements use 50,000 rows and a first page of 200.
+
+| Workload | Legacy command p95 | Native query median / p95 | Native input to first decoded result, range of ten p95s |
+|---|---:|---:|---:|
+| 5,000 matches | 126.0 ms | 5.71 / 5.89 ms | 15.64–22.00 ms |
+| 45,000 matches | 260.8 ms | 21.01 / 22.58 ms | 31.49–37.74 ms |
+
+Each window trial alternates queries, discards one warm-up per term and times 20 samples per term. The UI timer includes assigning search text, notifying the delegate, populating the grid and flushing the first decoded cell to Core Animation. It excludes physical display scanout. The legacy command includes different schema, synchronization, count and JSON work. These measurements are not an end-to-end speedup ratio.
+
+From Library show to first decoded cell, ten separate processes measured 270.51, 99.41, 95.88, 106.25, 94.78, 88.62, 90.95, 94.09, 93.01 and 88.45 ms. AppKit was initialized before timing. Full cold launch, realistic preview workloads, missed frames, RSS plateau, idle CPU and wakeups remain unverified.

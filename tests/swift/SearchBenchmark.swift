@@ -1,8 +1,14 @@
 import Foundation
 import PhotoSignalCore
 import SQLite3
+import CryptoKit
 
-func benchmarkLibrary(root: URL) throws {
+func benchmarkLibrary(root: URL, seedOnly: Bool = false) throws {
+    let jpeg = try fixtureJPEG()
+    let hash = SHA256.hash(data: jpeg).map { String(format: "%02x", $0) }.joined()
+    let images = root.appendingPathComponent("sandbox-cache/2000-01/images-768")
+    try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
+    try jpeg.write(to: images.appendingPathComponent("test.jpg"))
     let month = root.appendingPathComponent("cloud-index/2000-01")
     try FileManager.default.createDirectory(at: month, withIntermediateDirectories: true)
     func seed(_ url: URL, _ sql: String) {
@@ -18,15 +24,16 @@ func benchmarkLibrary(root: URL) throws {
         CREATE VIRTUAL TABLE search_fts USING fts5(asset_id UNINDEXED,text);
         WITH RECURSIVE ids(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM ids WHERE i<49999)
         INSERT INTO assets SELECT i,printf('2000-01-%02d',1+i%28),0,8,8,1,1,'v1' FROM ids;
-        INSERT INTO semantic_metadata SELECT asset_id,'v1','x','{"caption":"test"}' FROM assets;
+        INSERT INTO semantic_metadata SELECT asset_id,'v1','\(hash)','{"caption":"test"}' FROM assets;
         INSERT INTO search_fts SELECT asset_id,CASE WHEN asset_id%10=0 THEN 'red' ELSE 'blue' END FROM assets;
         """)
     seed(month.appendingPathComponent("run.sqlite"), """
         CREATE TABLE jobs(asset_id TEXT,active,status,path,input_sha256,source_modified_at,analysis_input_sha256);
         CREATE INDEX jobs_asset_version ON jobs(asset_id,source_modified_at);
         WITH RECURSIVE ids(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM ids WHERE i<49999)
-        INSERT INTO jobs SELECT i,1,'success','/unused/images-768/test.jpg','x','v1',NULL FROM ids;
+        INSERT INTO jobs SELECT i,1,'success','/unused/images-768/test.jpg','\(hash)','v1',NULL FROM ids;
         """)
+    if seedOnly { return }
     let library = Library(base: root)
     for term in ["", "red", "blue"] {
         var times = [Double]()

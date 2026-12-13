@@ -15,6 +15,11 @@ struct ConsentChecks {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
+        if CommandLine.arguments.contains("--grid-benchmark") {
+            try benchmarkLibrary(root: root, seedOnly: true)
+            runWindowChecks(root: root, benchmark: true)
+            return
+        }
         if CommandLine.arguments.contains("--ui-checks") {
             try checkLibrary(root: root, preserve: true)
             runWindowChecks(root: root)

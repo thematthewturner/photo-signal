@@ -32,11 +32,14 @@ import PhotoSignalCore
     RunLoop.main.add(timer, forMode: .modalPanel)
 }
 
-@MainActor func runWindowChecks(root: URL) {
+@MainActor func runWindowChecks(root: URL, benchmark: Bool = false) {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     Task { @MainActor in
-        do { try await exerciseLibrary(root: root) }
+        do {
+            if benchmark { try await measureGrid(root: root) }
+            else { try await exerciseLibrary(root: root) }
+        }
         catch { fatalError("Window exercise failed") }
         app.stop(nil)
         app.postEvent(NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
@@ -113,4 +116,52 @@ import PhotoSignalCore
     try await Task.sleep(for: .milliseconds(300))
     gallery.orderOut(nil)
     FileHandle.standardError.write(Data("Synthetic Library UI checks passed\n".utf8))
+}
+
+@MainActor private func measureGrid(root: URL) async throws {
+    let controller = LibraryWindow(base: root)
+    defer { withExtendedLifetime(controller) {} }
+    let start = DispatchTime.now().uptimeNanoseconds
+    controller.show()
+    let window = NSApp.windows.first { $0.title == "Photo Signal" }!
+    defer { window.orderOut(nil) }
+    let views = controls(window.contentView!)
+    let grid = views.compactMap { $0 as? NSCollectionView }.first!
+    let search = views.compactMap { $0 as? NSSearchField }.first!
+    func elapsed(_ time: UInt64) -> Double {
+        Double(DispatchTime.now().uptimeNanoseconds - time) / 1e6
+    }
+    func decoded() async throws {
+        let began = DispatchTime.now().uptimeNanoseconds
+        while true {
+            if grid.numberOfItems(inSection: 0) == 200,
+               let item = grid.item(at: IndexPath(item: 0, section: 0)),
+               item.view.subviews.contains(where: { $0.layer?.contents != nil && !($0 is NSTextField) }) {
+                window.displayIfNeeded()
+                CATransaction.flush()
+                return
+            }
+            precondition(elapsed(began) < 5000, "No decoded thumbnail")
+            try await Task.sleep(for: .milliseconds(1))
+        }
+    }
+    try await decoded()
+    let first = elapsed(start)
+    var broad = [Double](), selective = [Double]()
+    for i in 0..<21 {
+        for term in ["red","blue"] {
+            let began = DispatchTime.now().uptimeNanoseconds
+            search.stringValue = term
+            search.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: search))
+            try await decoded()
+            let duration = elapsed(began)
+            if i > 0 {
+                if term == "blue" { broad.append(duration) } else { selective.append(duration) }
+            }
+        }
+    }
+    let hz = window.screen?.maximumFramesPerSecond ?? 0
+    let summary = String(format: "Grid Hz %d first_ms %.2f selective_p95_ms %.2f broad_p95_ms %.2f\n",
+                         hz, first, selective.sorted()[18], broad.sorted()[18])
+    FileHandle.standardError.write(Data(summary.utf8))
 }
