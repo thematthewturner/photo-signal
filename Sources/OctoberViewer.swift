@@ -183,3 +183,99 @@ final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegat
         }
     }
 }
+
+import PhotoSignalCore
+import UniformTypeIdentifiers
+
+extension OctoberViewer {
+    @MainActor private func capturedState() async throws -> BrowserArchive {
+        let expected = folder.appendingPathComponent("index.html").standardizedFileURL
+        guard let web, !web.isLoading, !refreshing, web.url?.standardizedFileURL == expected else {
+            throw CatalogIssue.missing
+        }
+        let archive = try await ViewerStorage.capture(web, expected: expected)
+        guard !refreshing, self.web === web else { throw CatalogIssue.invalid }
+        return archive
+    }
+
+    @MainActor private func transferMessage(_ text: String) {
+        let alert = NSAlert()
+        alert.messageText = text
+        alert.runModal()
+    }
+
+    @MainActor func exportViewerState() {
+        Task { @MainActor in
+            do {
+                let archive = try await capturedState()
+                let panel = NSSavePanel()
+                panel.allowedContentTypes = [.json]
+                panel.nameFieldStringValue = "Photo Signal Viewer Archive.json"
+                panel.message = "Private data including identifiers, drafts and feedback. Choose a new local file."
+                guard panel.runModal() == .OK, let url = panel.url else { return }
+                try archive.data.write(to: url, options: .withoutOverwriting)
+                transferMessage("Viewer archive saved.")
+            } catch {
+                transferMessage("Open the original viewer with saved data and choose a new writable file.")
+            }
+        }
+    }
+
+    @MainActor func transferViewerState(fromFile: Bool) {
+        Task { @MainActor in
+            do {
+                let archive: BrowserArchive
+                if fromFile {
+                    let panel = NSOpenPanel()
+                    panel.allowedContentTypes = [.json]
+                    guard panel.runModal() == .OK, let url = panel.url else { return }
+                    let info = try url.resourceValues(forKeys: [.isRegularFileKey,.fileSizeKey])
+                    guard info.isRegularFile == true, let size = info.fileSize, size <= 16 * 1024 * 1024 else {
+                        throw CatalogIssue.invalid
+                    }
+                    archive = try BrowserArchive(Data(contentsOf: url))
+                } else {
+                    archive = try await capturedState()
+                }
+                let library = Library(base: CatalogScan.base)
+                let preview = try await Task.detached { try library.reviewBrowser(archive) }.value
+                let confirm = NSAlert()
+                confirm.messageText = "Import \(preview.count) collections and selections?"
+                confirm.informativeText = """
+                \(preview.references) references, including \(preview.unavailable) unavailable. The old viewer saved identifiers without revisions. Available matches will use the current indexed versions.
+
+                \(preview.archivedOnly) other entries will be archived only. The original viewer stays unchanged. No Photos or AI actions will run.
+                """
+                confirm.addButton(withTitle: "Cancel")
+                confirm.addButton(withTitle: "Import")
+                guard confirm.runModal() == .alertSecondButtonReturn else { return }
+                let changed = try await Task.detached { try library.importBrowser(preview) }.value
+                transferMessage(changed ? "Import saved. Open Library and choose Collections." : "This archive was already imported.")
+            } catch {
+                transferMessage("Could not import. Check the archive or open the original viewer with saved data.")
+            }
+        }
+    }
+}
+
+package enum ViewerStorage {
+    @MainActor package static func capture(_ web: WKWebView, expected: URL) async throws -> BrowserArchive {
+        guard expected.isFileURL, expected.lastPathComponent == "index.html",
+              !web.isLoading, web.url?.standardizedFileURL == expected else { throw CatalogIssue.unsafePath }
+        let script = #"""
+        (() => {
+            const archive = Object.create(null);
+            const allowed = /^photosignal-(october-viewer-v1|viewer-[0-9]{4}-(0[1-9]|1[0-2])-v2(-draft)?|top25-[0-9]{4}-v1|human-grades-v2|review-[a-zA-Z0-9_.-]{1,100})$/;
+            for (let i = 0; i < localStorage.length; i++) {
+                const key = localStorage.key(i);
+                if (allowed.test(key)) archive[key] = localStorage.getItem(key);
+            }
+            return JSON.stringify(archive);
+        })()
+        """#
+        guard let text = try await web.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient) as? String,
+              web.url?.standardizedFileURL == expected, !web.isLoading else { throw CatalogIssue.invalid }
+        return try BrowserArchive(Data(text.utf8))
+    }
+
+}

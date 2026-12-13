@@ -57,6 +57,7 @@ struct ConsentChecks {
         precondition(FireworksCredential.service == "photosignal-fireworks")
         if CommandLine.arguments.contains("--benchmark") { try benchmarkLibrary(root: root.appendingPathComponent("benchmark")) }
         try checkLibrary(root: root.appendingPathComponent("library"))
+        try checkBrowserImport(root: root.appendingPathComponent("browser"))
         try checkInspection(root: root)
         let file = root.appendingPathComponent("settings.json")
         var consent = IndexConsent(file: file)

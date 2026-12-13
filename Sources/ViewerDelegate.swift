@@ -6,6 +6,9 @@ import Photos
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var window: NSWindow!
     @MainActor private lazy var library = LibraryWindow()
+    @MainActor @objc private func importViewer() { octoberViewer.transferViewerState(fromFile: false) }
+    @MainActor @objc private func importViewerFile() { octoberViewer.transferViewerState(fromFile: true) }
+    @MainActor @objc private func exportViewer() { octoberViewer.exportViewerState() }
     @MainActor @objc private func showLibrary() { library.show() }
     private var settings: NSWindow?
 
@@ -30,6 +33,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Diagnostics.logger.info("Viewer started")
         let menu = NSMenu(), appMenu = NSMenu(), root = NSMenuItem()
         appMenu.addItem(withTitle: "Library", action: #selector(showLibrary), keyEquivalent: "1").target = self
+        appMenu.addItem(withTitle: "Import Open Viewer Collections…", action: #selector(importViewer), keyEquivalent: "").target = self
+        appMenu.addItem(withTitle: "Import Viewer Archive…", action: #selector(importViewerFile), keyEquivalent: "").target = self
+        appMenu.addItem(withTitle: "Export Viewer Archive…", action: #selector(exportViewer), keyEquivalent: "").target = self
         appMenu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
         appMenu.addItem(withTitle: "Open Indexer", action: #selector(showIndexer), keyEquivalent: "i").target = self
         appMenu.addItem(.separator())

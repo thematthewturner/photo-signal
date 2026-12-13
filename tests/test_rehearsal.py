@@ -94,6 +94,9 @@ class RecoveryTests(unittest.TestCase):
             for name in ("keeper-ratings.sqlite","viewer-usage.sqlite"):
                 with closing(sqlite3.connect(latest / name)) as db:
                     db.executescript("CREATE TABLE example(x); INSERT INTO example VALUES(1)")
+            archive = latest / "browser-imports-v1/fixture.json"
+            archive.parent.mkdir()
+            archive.write_text(json.dumps(dict(storage={"photosignal-viewer-2000-01-v2-draft":"sample"},groups=[])))
             file = latest / "collections-v1/local.json"
             file.parent.mkdir()
             file.write_text(json.dumps(dict(id="local",title="Sample",month="2000-01",
@@ -104,6 +107,7 @@ class RecoveryTests(unittest.TestCase):
             file.write_text(file.read_text().replace("absent","a"))
             reverse_copy(original, latest, output)
             self.assertEqual(reconcile(output)["*"], [3,1500000000,1000000000])
+            self.assertEqual((output / archive.relative_to(latest)).read_bytes(), archive.read_bytes())
             self.assertEqual((output / "collections-v1/local.json").read_bytes(), file.read_bytes())
             self.assertEqual(json.loads((output / "history/settings.json").read_text())["mode"],"paused")
             with closing(sqlite3.connect(output / "catalog.sqlite")) as db:

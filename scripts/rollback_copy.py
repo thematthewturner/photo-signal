@@ -51,6 +51,27 @@ def export_collections(source, target):
                 (archive / file.name).write_bytes(data)
 
 
+def preserve_browser_imports(source, target):
+    folder = source / "browser-imports-v1"
+    if folder.is_symlink():
+        raise ValueError("Unsafe browser archive")
+    if not folder.exists():
+        return
+    archive = target / folder.name
+    archive.mkdir(mode=0o700)
+    for path in folder.iterdir():
+        if path.is_symlink() or not path.is_file() or path.suffix != ".json":
+            raise ValueError("Incomplete or unsafe browser archive")
+        data = path.read_bytes()
+        parsed = json.loads(data)
+        if not isinstance(parsed["storage"], dict) or not isinstance(parsed["groups"], list):
+            raise ValueError("Invalid browser archive")
+        copy = archive / path.name
+        copy.write_bytes(data)
+        if copy.read_bytes() != data:
+            raise ValueError("Browser archive changed")
+
+
 def reverse_copy(original, latest, destination):
     """Produce a new, paused recovery directory from drained, disposable generations."""
     temp = Path(tempfile.gettempdir()).resolve()
@@ -82,6 +103,7 @@ def reverse_copy(original, latest, destination):
             if (latest / name).exists():
                 snapshot_database(latest / name, stage / name)
         export_collections(latest, stage)
+        preserve_browser_imports(latest, stage)
         if reconcile(stage) != totals or ledger_hashes(stage) != history:
             raise ValueError("Ledger replay failed")
         assert_history(original, stage)

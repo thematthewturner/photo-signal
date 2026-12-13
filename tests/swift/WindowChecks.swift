@@ -1,4 +1,5 @@
 import AppKit
+import WebKit
 import LegacyUI
 import PhotoSignalCore
 
@@ -115,6 +116,7 @@ import PhotoSignalCore
     FileHandle.standardError.write(Data("Highlights window visible\n".utf8))
     try await Task.sleep(for: .milliseconds(300))
     gallery.orderOut(nil)
+    try await checkStorageBridge(root: root)
     FileHandle.standardError.write(Data("Synthetic Library UI checks passed\n".utf8))
 }
 
@@ -164,4 +166,29 @@ import PhotoSignalCore
     let summary = String(format: "Grid Hz %d first_ms %.2f selective_p95_ms %.2f broad_p95_ms %.2f\n",
                          hz, first, selective.sorted()[18], broad.sorted()[18])
     FileHandle.standardError.write(Data(summary.utf8))
+}
+
+@MainActor private func checkStorageBridge(root: URL) async throws {
+    let config = WKWebViewConfiguration()
+    config.websiteDataStore = .nonPersistent()
+    let web = WKWebView(frame: .zero, configuration: config)
+    let page = root.appendingPathComponent("index.html")
+    try Data("<html><body>Fixture</body></html>".utf8).write(to: page)
+    web.loadFileURL(page, allowingReadAccessTo: root)
+    try await until("offline viewer page") { web.url != nil && !web.isLoading }
+    _ = try await web.evaluateJavaScript("""
+        localStorage.setItem("unrelated","excluded");
+        localStorage.setItem("photosignal-viewer-2000-01-v2", JSON.stringify({ selected:["a"] }));
+        localStorage.setItem("photosignal-viewer-2000-01-v2-draft","synthetic");
+        """)
+    let archive = try await ViewerStorage.capture(web, expected: page.standardizedFileURL)
+    let state = try JSONDecoder().decode([String:String].self, from: archive.data)
+    precondition(state.count == 2 && state["unrelated"] == nil)
+    let review = try Library(base: root).reviewBrowser(archive)
+    precondition(review.count == 1 && review.unavailable == 0 && review.archivedOnly == 1)
+    do {
+        _ = try await ViewerStorage.capture(web, expected: root.appendingPathComponent("wrong/index.html"))
+        fatalError("Unexpected origin accepted")
+    } catch CatalogIssue.unsafePath {}
+    FileHandle.standardError.write(Data("Isolated browser archive bridge passed\n".utf8))
 }
