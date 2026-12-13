@@ -244,6 +244,8 @@ def global_spend():
     return cost, reserved
 
 def run(month, budget, concurrency, retry_failed=False, max_new=None, global_budget=None):
+    if (BASE / 'READ_ONLY_RECOVERY').exists():
+        raise RuntimeError('Recovery copies cannot dispatch paid requests')
     if global_budget is None:
         global_budget = 35
     if not all(math.isfinite(x) and x > 0 for x in (budget, global_budget)):

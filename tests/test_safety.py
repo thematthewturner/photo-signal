@@ -26,6 +26,11 @@ def preview():
 
 
 class Safety(unittest.TestCase):
+    def test_recovery_blocks_dispatch(self):
+        (self.base / 'READ_ONLY_RECOVERY').touch()
+        with mock.patch.object(cloud, 'BASE', self.base), self.assertRaisesRegex(RuntimeError, 'Recovery copies'):
+            cloud.run(self.month, 35, 1)
+
     def setUp(self):
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)

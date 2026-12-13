@@ -1,0 +1,119 @@
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from scripts.rehearse_catalog import snapshot_database, reconcile, ledger_hashes
+
+
+class RehearsalTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.source = self.root / "legacy.sqlite"
+        self.dest = self.root / "cloud-index/2000-01/run.sqlite"
+        self.db = sqlite3.connect(self.source)
+        self.addCleanup(self.db.close)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("CREATE TABLE attempts(status,cost,reservation)")
+        self.db.commit()
+
+    def test_committed_wal_unknown_and_archive(self):
+        self.db.execute("INSERT INTO attempts VALUES('unknown',NULL,0.025)")
+        self.db.execute("INSERT INTO attempts VALUES('success',0.0000000001,NULL)")
+        self.db.commit()
+        wal = Path(str(self.source) + "-wal")
+        before = wal.read_bytes()
+        snapshot_database(self.source, self.dest)
+        self.assertEqual(before, wal.read_bytes())
+        self.db.execute("INSERT INTO attempts VALUES('running',NULL,0.01)")
+        self.db.commit()
+        snapshot_database(self.source, self.root / "cloud-index/archive/run.sqlite")
+        totals = reconcile(self.root)
+        self.assertEqual(totals["2000-01"], [2, 1, 25000000])
+        self.assertEqual(totals["*"], [5, 2, 60000000])
+        first = ledger_hashes(self.root)
+        self.assertEqual(len(first), 2)
+        with self.assertRaises(ValueError):
+            snapshot_database(self.source, self.dest)
+        self.assertEqual(first, ledger_hashes(self.root))
+
+    def test_unsettled_without_reservation(self):
+        self.db.execute("INSERT INTO attempts VALUES('unknown',NULL,NULL)")
+        self.db.commit()
+        snapshot_database(self.source, self.dest)
+        with self.assertRaises(ValueError):
+            reconcile(self.root)
+
+    def test_unsafe_sidecar(self):
+        Path(str(self.source) + "-journal").symlink_to(self.root / "absent")
+        with self.assertRaises(ValueError):
+            snapshot_database(self.source, self.dest)
+        self.assertFalse(self.dest.exists())
+
+    def test_snapshot_does_not_require_wal_sidecars(self):
+        self.db.execute("INSERT INTO attempts VALUES('success',0.5,1)")
+        self.db.commit()
+        snapshot_database(self.source, self.dest)
+        from contextlib import closing
+        with closing(sqlite3.connect(self.dest.as_uri() + "?mode=ro", uri=True)) as copy:
+            self.assertEqual(copy.execute("PRAGMA journal_mode").fetchone(), ("delete",))
+            self.assertEqual(copy.execute("SELECT count(*) FROM attempts").fetchone(), (1,))
+        self.assertEqual(self.db.execute("PRAGMA journal_mode").fetchone(), ("wal",))
+
+
+class RecoveryTests(unittest.TestCase):
+    def test_post_upgrade_writes_and_interruption(self):
+        import json
+        from contextlib import closing
+        from scripts.rollback_copy import reverse_copy
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            original, latest, output = [root / p for p in ("before","after","rollback")]
+            ledger = Path("cloud-index/2000-01/run.sqlite")
+            for generation in (original, latest):
+                (generation / ledger).parent.mkdir(parents=True)
+                with closing(sqlite3.connect(generation / ledger)) as db:
+                    db.executescript("""
+                        CREATE TABLE attempts(id INTEGER PRIMARY KEY,job_id,status,started,cost,reservation);
+                        INSERT INTO attempts VALUES(1,'a','success','t1',1.0,1.0);
+                    """)
+            with closing(sqlite3.connect(latest / ledger)) as db:
+                db.executescript("""
+                    INSERT INTO attempts VALUES(2,'b','success','t2',0.5,1.0);
+                    INSERT INTO attempts VALUES(3,'c','unknown','t3',NULL,1.0);
+                """)
+            with closing(sqlite3.connect(latest / "catalog.sqlite")) as db:
+                db.executescript("""
+                    PRAGMA user_version=1;
+                    CREATE TABLE collections(collection_id INTEGER PRIMARY KEY,name,query_json,created_at);
+                    CREATE TABLE assets(asset_id TEXT PRIMARY KEY);
+                    INSERT INTO assets VALUES('a');
+                    CREATE TABLE collection_items(collection_id,asset_id REFERENCES assets(asset_id));
+                """)
+            for name in ("keeper-ratings.sqlite","viewer-usage.sqlite"):
+                with closing(sqlite3.connect(latest / name)) as db:
+                    db.executescript("CREATE TABLE example(x); INSERT INTO example VALUES(1)")
+            file = latest / "collections-v1/local.json"
+            file.parent.mkdir()
+            file.write_text(json.dumps(dict(id="local",title="Sample",month="2000-01",
+                                            members=[dict(id="absent",reason="test")])))
+            with self.assertRaises(sqlite3.IntegrityError):
+                reverse_copy(original, latest, output)
+            self.assertFalse(output.exists())
+            file.write_text(file.read_text().replace("absent","a"))
+            reverse_copy(original, latest, output)
+            self.assertEqual(reconcile(output)["*"], [3,1500000000,1000000000])
+            self.assertEqual((output / "collections-v1/local.json").read_bytes(), file.read_bytes())
+            self.assertEqual(json.loads((output / "history/settings.json").read_text())["mode"],"paused")
+            with closing(sqlite3.connect(output / "catalog.sqlite")) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone(),(0,))
+                self.assertEqual(db.execute("SELECT asset_id FROM collection_items").fetchall(),[("a",)])
+            for name in ("keeper-ratings.sqlite","viewer-usage.sqlite"):
+                with closing(sqlite3.connect(output / name)) as db:
+                    self.assertEqual(db.execute("SELECT * FROM example").fetchall(),[(1,)])
+            with closing(sqlite3.connect(latest / ledger)) as db:
+                db.executescript("UPDATE attempts SET cost=0 WHERE id=1")
+            with self.assertRaises(ValueError):
+                reverse_copy(original, latest, root / "bad")
+            self.assertFalse((root / "bad").exists())

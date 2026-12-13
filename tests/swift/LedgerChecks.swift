@@ -33,6 +33,11 @@ private func inspectLedger(_ file: URL, sql: String) throws -> String {
 }
 
 func checkLedger(root: URL) throws {
+    let recovery = root.appendingPathComponent("recovery")
+    try FileManager.default.createDirectory(at: recovery, withIntermediateDirectories: true)
+    try Data().write(to: recovery.appendingPathComponent("READ_ONLY_RECOVERY"))
+    try expect(.consent) { _ = try IndexLedger(base: recovery, month: "2000-01", contract: contract) }
+    precondition(!FileManager.default.fileExists(atPath: recovery.appendingPathComponent("cloud-index").path))
     try expect(.invalidUsage) { _ = try Pricing(input: 3, output: 1, cached: 4) }
     let price = try Pricing(input: 10, output: 5, cached: 5)
     precondition(price.cost == 3400)

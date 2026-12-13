@@ -4,6 +4,24 @@ import Foundation
 @main
 struct ConsentChecks {
     static func main() async throws {
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--verify-history" {
+            let root = URL(fileURLWithPath: CommandLine.arguments[2]).resolvingSymlinksInPath()
+            guard root.path.hasPrefix(FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/")
+            else { throw CatalogIssue.unsafePath }
+            let report: CatalogInspection
+            do { report = try CatalogInspection(copy: root) }
+            catch { exit(41) }
+            let expected = try JSONDecoder().decode([String:[Int64]].self, from:
+                Data(contentsOf: root.appendingPathComponent("expected.json")))
+            var actual = report.byMonth
+            actual["*"] = [Int64(report.totals.requests),report.totals.spent,report.totals.held]
+            guard Set(actual.keys) == Set(expected.keys) else { exit(42) }
+            for (key, row) in actual {
+                guard let values = expected[key], values.count == 3 else { exit(43) }
+                for i in 0..<3 where values[i] != row[i] { exit(Int32(44+i)) }
+            }
+            return
+        }
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--rehearse-copy" {
             try CatalogUpgrade.rehearse(in: URL(fileURLWithPath: CommandLine.arguments[2]))
             return

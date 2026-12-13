@@ -129,6 +129,8 @@ package final class IndexLedger {
               contract.model == Pricing.model else { throw IndexIssue.incompatible }
         self.contract = contract
         let fm = FileManager.default
+        guard !fm.fileExists(atPath: base.appendingPathComponent("READ_ONLY_RECOVERY").path)
+        else { throw IndexIssue.consent }
         let root = base.appendingPathComponent("cloud-index")
         try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         guard try root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
