@@ -18,6 +18,7 @@ struct ConsentChecks {
         checkFingerprint()
         try checkLedger(root: root.appendingPathComponent("ledger"))
         try await checkTransport(root: root.appendingPathComponent("transport"))
+        try await checkViewerAI(root: root)
         try await checkBatch(root: root.appendingPathComponent("native-batch"))
         let report = try Diagnostics(base: root).report()
         let fields = try JSONSerialization.jsonObject(with: report) as? [String: Any]

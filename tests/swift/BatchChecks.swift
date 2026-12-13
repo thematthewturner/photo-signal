@@ -36,6 +36,34 @@ func checkBatch(root: URL) async throws {
     let library = Library(base: root)
     let rows = try library.page(month: month, query: "frame", favorites: false)
     precondition(rows.count == 1 && !rows[0].favorite)
+    let selection = try library.reviewedPhotos(month: month, ids: rows.map(\.id))
+    let album = try AlbumReview(title: " Sample ", selected: selection, allowed: Set(rows))
+    var writes = 0
+    func record(_ title: String, _ ids: [String]) {
+        precondition(title == "Sample" && ids == ["PRIVATE-ID"])
+        writes += 1
+    }
+    let accessible = ["PRIVATE-ID":"revision"]
+    try album.commit(confirmed: false, current: rows, accessible: accessible, create: record)
+    for invalid in [[:], ["PRIVATE-ID":"old"], ["other":"revision"]] {
+        do {
+            try album.commit(confirmed: true, current: rows, accessible: invalid, create: record)
+            fatalError("Stale or inaccessible reference accepted")
+        } catch CatalogIssue.invalid {}
+    }
+    for (title, photos, allowed) in [(" ",rows,Set(rows)),("Test",rows + rows,Set(rows)),("Test",rows,Set<Photo>())] {
+        do {
+            _ = try AlbumReview(title: title, selected: photos, allowed: allowed)
+            fatalError("Invalid album accepted")
+        } catch CatalogIssue.invalid {}
+    }
+    do {
+        try album.commit(confirmed: true, current: [], accessible: accessible, create: record)
+        fatalError("Changed selection accepted")
+    } catch CatalogIssue.invalid {}
+    precondition(writes == 0)
+    try album.commit(confirmed: true, current: rows, accessible: accessible, create: record)
+    precondition(writes == 1)
     try library.saveCollection(title: " Example ", month: month, photos: rows)
     let collections = try library.collections()
     let resolved = try library.resolve(collections[0])

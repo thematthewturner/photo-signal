@@ -116,7 +116,9 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
         let browse = NSButton(title: "Collections…", target: self, action: #selector(browseCollections))
         status.lineBreakMode = .byTruncatingTail
         status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let footer = NSStackView(views: [loading, status, NSView(), save, browse])
+        let album = NSButton(title: "Create Album…", target: self, action: #selector(createAlbum))
+        let ai = NSButton(title: "AI Search…", target: self, action: #selector(interpretSearch))
+        let footer = NSStackView(views: [loading, status, NSView(), ai, save, browse, album])
         grid.collectionViewLayout = layout
         layout.itemSize = NSSize(width: 186, height: 186)
         layout.minimumInteritemSpacing = 5
@@ -173,6 +175,62 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
 
     private var selectedPhotos: [Photo] {
         grid.selectionIndexPaths.map(\.item).sorted().compactMap { photos.indices.contains($0) ? photos[$0] : nil }
+    }
+
+    @objc private func interpretSearch(_ button: NSButton) {
+        let question = search.stringValue
+        guard !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            status.stringValue = "Type a question in Search first."
+            return
+        }
+        let options = ViewerModel.allCases.compactMap { try? SearchRequest(question: question, model: $0) }
+        guard !options.isEmpty else { status.stringValue = "Use at most 500 characters."; return }
+        let alert = NSAlert()
+        alert.messageText = "Send this search to Fireworks?"
+        alert.informativeText = "Only your typed text and filter instructions are sent. No photos or catalog data. Estimated USD per request, billed separately from indexing.\n\n“\(question)”"
+        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 350, height: 30))
+        for option in options {
+            picker.addItem(withTitle: option.model.label + String(format: " · ~$%.6f", option.estimate))
+        }
+        alert.accessoryView = picker
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Send Once")
+        guard alert.runModal() == .alertSecondButtonReturn, options.indices.contains(picker.indexOfSelectedItem) else { return }
+        let request = options[picker.indexOfSelectedItem]
+        let current = generation
+        button.isEnabled = false
+        Task {
+            defer { button.isEnabled = true }
+            do {
+                let plan = try await request.interpret(base: CatalogScan.base, confirmed: true)
+                guard generation == current, question == search.stringValue else { return }
+                let preview = NSAlert()
+                preview.messageText = "Review search filters"
+                preview.informativeText = plan.terms.joined(separator: " + ") + (plan.favorites ? " · Favorites only" : " · All photos this month")
+                preview.addButton(withTitle: "Apply")
+                preview.addButton(withTitle: "Cancel")
+                guard preview.runModal() == .alertFirstButtonReturn else { return }
+                search.stringValue = plan.terms.joined(separator: " ")
+                favorites.state = plan.favorites ? .on : .off
+                reload()
+            } catch {
+                if generation == current { status.stringValue = "AI search unavailable. No automatic retry." }
+            }
+        }
+    }
+
+    @objc private func createAlbum(_ button: NSButton) {
+        let selection = selectedPhotos
+        guard !selection.isEmpty else { status.stringValue = "Select photos first."; return }
+        button.isEnabled = false
+        let current = generation
+        Task { [month] in
+            defer { button.isEnabled = true }
+            let result = await AlbumCreation.review(month: month, ids: selection.map(\.id), proposed: "", selected: selection)
+            if generation == current {
+                status.stringValue = result == nil ? "Album cancelled or unavailable. Check access and selection." : "Album created in Photos."
+            }
+        }
     }
 
     @objc private func saveCollection() {

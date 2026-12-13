@@ -170,25 +170,15 @@ final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegat
               !ids.isEmpty, ids.count <= allowed.count, Set(ids).count == ids.count, Set(ids).isSubset(of: allowed), !creating, !refreshing else {
             reply(["ok": false, "error": "Invalid album selection."]); return
         }
+        guard let month = try? String(contentsOf: folder.appendingPathComponent("current-month.txt"), encoding: .utf8)
+        else { reply(["ok": false, "error": "Refresh the current month."]); return }
         creating = true
-        DispatchQueue.global(qos: .utility).async {
-            PHPhotoLibrary.requestAuthorization(for: .readWrite) { auth in
-                guard auth == .authorized || auth == .limited else {
-                    DispatchQueue.main.async { self.creating = false; self.reply(["ok": false, "error": "Photos access is required to create this album."]) }; return
-                }
-                let options = PHFetchOptions(); options.includeHiddenAssets = false
-                let assets = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: options)
-                guard assets.count == ids.count else {
-                    DispatchQueue.main.async { self.creating = false; self.reply(["ok": false, "error": "Some selected photos are no longer accessible."]) }; return
-                }
-                PHPhotoLibrary.shared().performChanges({
-                    PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: name).addAssets(assets)
-                }) { success, error in
-                    DispatchQueue.main.async {
-                        self.creating = false
-                        self.reply(success ? ["ok": true, "name": name, "count": ids.count] : ["ok": false, "error": error?.localizedDescription ?? "Could not create album."])
-                    }
-                }
+        Task { @MainActor in
+            defer { creating = false }
+            if let title = await AlbumCreation.review(month: month, ids: ids, proposed: name) {
+                reply(["ok": true, "name": title, "count": ids.count])
+            } else {
+                reply(["ok": false, "error": "Album cancelled or unavailable. Check access and refresh the selection."])
             }
         }
     }
