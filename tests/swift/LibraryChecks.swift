@@ -5,7 +5,7 @@ import SQLite3
 import CoreGraphics
 import ImageIO
 
-func checkLibrary(root: URL) throws {
+func checkLibrary(root: URL, preserve: Bool = false) throws {
     let library = Library(base: root)
     let month = "2000-01"
     let folder = root.appendingPathComponent("cloud-index/" + month)
@@ -47,6 +47,7 @@ func checkLibrary(root: URL) throws {
     let invalid = try library.page(month: month, query: "' OR 1=1 --", favorites: false)
     precondition(invalid.isEmpty)
     _ = try library.thumbnail(results[0], month: month, size: 128)
+    if preserve { return }
     try Data("corrupt".utf8).write(to: preview)
     do {
         _ = try library.thumbnail(results[0], month: month, size: 128)

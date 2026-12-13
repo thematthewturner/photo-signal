@@ -61,10 +61,11 @@ private final class PhotoGrid: NSCollectionView {
 }
 
 @MainActor
-final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegate, NSSearchFieldDelegate {
+package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegate, NSSearchFieldDelegate {
     private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 760),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-    private let library = Library(base: CatalogScan.base)
+    private let library: Library
+    private let base: URL
     private let grid = PhotoGrid()
     private let layout = NSCollectionViewFlowLayout()
     private let search = NSSearchField()
@@ -75,12 +76,17 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
     private let cache = NSCache<NSString, NSImage>()
     private let queue = OperationQueue()
     private var photos = [Photo]()
+    private var reasons = [String:String]()
     private var task: Task<Void, Never>?
     private var generation = UUID()
     private var more = false
     private var month = ""
 
-    override init() {
+    override convenience init() { self.init(base: CatalogScan.base) }
+
+    package init(base: URL) {
+        self.base = base
+        library = Library(base: base)
         super.init()
         cache.totalCostLimit = 64 * 1024 * 1024
         queue.maxConcurrentOperationCount = 4
@@ -112,7 +118,14 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
         loading.isDisplayedWhenStopped = false
         status.textColor = .secondaryLabelColor
         status.font = .systemFont(ofSize: 12)
-        let footer = NSStackView(views: [loading, status, NSView()])
+        let save = NSButton(title: "Save Collection…", target: self, action: #selector(saveCollection))
+        let browse = NSButton(title: "Collections…", target: self, action: #selector(browseCollections))
+        status.lineBreakMode = .byTruncatingTail
+        status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let album = NSButton(title: "Create Album…", target: self, action: #selector(createAlbum))
+        let ai = NSButton(title: "AI Search…", target: self, action: #selector(interpretSearch))
+        let picks = NSButton(title: "Best Picks…", target: self, action: #selector(chooseBest))
+        let footer = NSStackView(views: [loading, status, NSView(), ai, picks, save, browse, album])
         grid.collectionViewLayout = layout
         layout.itemSize = NSSize(width: 186, height: 186)
         layout.minimumInteritemSpacing = 5
@@ -120,7 +133,7 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
         layout.sectionInset = NSEdgeInsets(top: 8, left: 20, bottom: 12, right: 20)
         grid.register(PhotoCell.self, forItemWithIdentifier: PhotoCell.identifier)
         grid.isSelectable = true
-        grid.allowsMultipleSelection = false
+        grid.allowsMultipleSelection = true
         grid.dataSource = self
         grid.delegate = self
         grid.backgroundColors = [.windowBackgroundColor]
@@ -146,12 +159,12 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
             scroll.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -6),
             footer.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
             footer.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
-            footer.heightAnchor.constraint(equalToConstant: 22),
+            footer.heightAnchor.constraint(equalToConstant: 32),
             footer.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -7)
         ])
     }
 
-    func show() {
+    package func show() {
         window.makeKeyAndOrderFront(nil)
         refreshMonths()
     }
@@ -167,11 +180,176 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
         } catch { status.stringValue = "Could not read the library. Check access and refresh." }
     }
 
+    private var selectedPhotos: [Photo] {
+        grid.selectionIndexPaths.map(\.item).sorted().compactMap { photos.indices.contains($0) ? photos[$0] : nil }
+    }
+
+    @objc private func chooseBest(_ button: NSButton) {
+        let selected = selectedPhotos
+        guard (1...60).contains(selected.count) else {
+            status.stringValue = "Select 1–60 photos for visual review."
+            return
+        }
+        guard let request = PickReview.request(photos: selected, month: month) else { return }
+        button.isEnabled = false
+        let current = generation
+        status.stringValue = "Reviewing \(selected.count) photos…"
+        Task { [month] in
+            defer { button.isEnabled = true }
+            do {
+                let picks = try await request.choose(library: library, confirmed: true)
+                guard generation == current else { return }
+                guard selectedPhotos == selected else {
+                    status.stringValue = "Selection changed. Suggestions discarded."
+                    return
+                }
+                guard let keep = PickReview.review(picks, library: library, month: month) else {
+                    status.stringValue = "Suggestions not applied."
+                    return
+                }
+                reasons = Dictionary(uniqueKeysWithValues: picks.filter { keep.contains($0.photo.id) }.map { ($0.photo.id, $0.reason) })
+                grid.selectionIndexPaths = Set(photos.indices.filter { keep.contains(photos[$0].id) }
+                    .map { IndexPath(item: $0, section: 0) })
+                status.stringValue = "\(keep.count) picks selected"
+            } catch {
+                if generation == current { status.stringValue = "Review unavailable. Selection preserved. No automatic retry." }
+            }
+        }
+    }
+
+    @objc private func interpretSearch(_ button: NSButton) {
+        let question = search.stringValue
+        guard !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            status.stringValue = "Type a question in Search first."
+            return
+        }
+        let options = ViewerModel.allCases.compactMap { try? SearchRequest(question: question, model: $0) }
+        guard !options.isEmpty else { status.stringValue = "Use at most 500 characters."; return }
+        let alert = NSAlert()
+        alert.messageText = "Send this search to Fireworks?"
+        alert.informativeText = "Only your typed text and filter instructions are sent. No photos or catalog data. Estimated USD per request, billed separately from indexing.\n\n“\(question)”"
+        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 350, height: 30))
+        for option in options {
+            picker.addItem(withTitle: option.model.label + String(format: " · ~$%.6f", option.estimate))
+        }
+        alert.accessoryView = picker
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Send Once")
+        guard alert.runModal() == .alertSecondButtonReturn, options.indices.contains(picker.indexOfSelectedItem) else { return }
+        let request = options[picker.indexOfSelectedItem]
+        let current = generation
+        button.isEnabled = false
+        Task {
+            defer { button.isEnabled = true }
+            do {
+                let plan = try await request.interpret(base: base, confirmed: true)
+                guard generation == current, question == search.stringValue else { return }
+                let preview = NSAlert()
+                preview.messageText = "Review search filters"
+                preview.informativeText = plan.terms.joined(separator: " + ") + (plan.favorites ? " · Favorites only" : " · All photos this month")
+                preview.addButton(withTitle: "Apply")
+                preview.addButton(withTitle: "Cancel")
+                guard preview.runModal() == .alertFirstButtonReturn else { return }
+                search.stringValue = plan.terms.joined(separator: " ")
+                favorites.state = plan.favorites ? .on : .off
+                reload()
+            } catch {
+                if generation == current { status.stringValue = "AI search unavailable. No automatic retry." }
+            }
+        }
+    }
+
+    @objc private func createAlbum(_ button: NSButton) {
+        let selection = selectedPhotos
+        guard !selection.isEmpty else { status.stringValue = "Select photos first."; return }
+        button.isEnabled = false
+        let current = generation
+        Task { [month] in
+            defer { button.isEnabled = true }
+            let result = await AlbumCreation.review(library: library, month: month, ids: selection.map(\.id), proposed: "", selected: selection)
+            if generation == current {
+                status.stringValue = result == nil ? "Album cancelled or unavailable. Check access and selection." : "Album created in Photos."
+            }
+        }
+    }
+
+    @objc private func saveCollection() {
+        let selected = selectedPhotos
+        guard !selected.isEmpty else {
+            status.stringValue = "Select photos first. Command-click to select several."
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Save selection (\(selected.count))"
+        alert.informativeText = "This collection stays in Photo Signal. Apple Photos won’t change."
+        let name = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 26))
+        name.placeholderString = "Collection name"
+        alert.accessoryView = name
+        alert.window.initialFirstResponder = name
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        do {
+            try library.saveCollection(title: name.stringValue, month: month, photos: selected, reasons: reasons)
+            status.stringValue = "Saved \(selected.count) photos to Collections."
+        } catch CatalogIssue.invalid {
+            status.stringValue = "Use a collection name between 1 and 120 characters."
+        } catch { status.stringValue = "Could not save. Your selection is still available." }
+    }
+
+    @objc private func browseCollections() {
+        do {
+            let items = try library.collections()
+            guard !items.isEmpty else {
+                status.stringValue = "Select photos and choose Save Collection to get started."
+                return
+            }
+            let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 340, height: 28))
+            for (i, item) in items.enumerated() {
+                picker.addItem(withTitle: "\(i+1). \(item.title) · \(item.month) · \(item.count)")
+            }
+            let alert = NSAlert()
+            alert.messageText = "Saved collections"
+            alert.accessoryView = picker
+            alert.addButton(withTitle: "Open")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn, items.indices.contains(picker.indexOfSelectedItem) else { return }
+            let item = items[picker.indexOfSelectedItem]
+            let current = generation
+            Task {
+                do {
+                    let found = try await Task.detached(priority: .userInitiated) { [library] in
+                        try library.resolve(item)
+                    }.value
+                    guard generation == current else { return }
+                    task?.cancel()
+                    task = nil
+                    queue.cancelAllOperations()
+                    loading.stopAnimation(nil)
+                    generation = UUID()
+                    month = item.month
+                    monthPicker.selectItem(withTitle: month)
+                    search.stringValue = ""
+                    favorites.state = .off
+                    more = false
+                    grid.deselectAll(nil)
+                    reasons = item.reasons(for: found)
+                    photos = found
+                    grid.reloadData()
+                    grid.enclosingScrollView?.contentView.scroll(to: .zero)
+                    status.stringValue = "\(item.title) · \(found.count) of \(item.count) available · Refresh to exit"
+                } catch {
+                    if generation == current { status.stringValue = "Could not open this collection. Try refreshing." }
+                }
+            }
+        } catch { status.stringValue = "Could not read saved collections." }
+    }
+
     @objc private func resize(_ slider: NSSlider) {
         layout.itemSize = NSSize(width: slider.doubleValue, height: slider.doubleValue)
     }
 
-    func controlTextDidChange(_ obj: Notification) { reload() }
+    package func controlTextDidChange(_ obj: Notification) { reload() }
 
     @objc private func reload() {
         task?.cancel()
@@ -180,6 +358,7 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
         generation = UUID()
         month = monthPicker.titleOfSelectedItem ?? ""
         more = !month.isEmpty
+        reasons.removeAll()
         photos = []
         grid.reloadData()
         grid.enclosingScrollView?.contentView.scroll(to: .zero)
@@ -220,14 +399,15 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
         }
     }
 
-    func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
+    package func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
         photos.count
     }
 
-    func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
+    package func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
         let cell = grid.makeItem(withIdentifier: PhotoCell.identifier, for: indexPath) as! PhotoCell
         let photo = photos[indexPath.item]
         cell.view.setAccessibilityLabel("\(photo.date.prefix(10)) \(photo.caption) \(photo.favorite ? "Favorite" : "")")
+        cell.view.toolTip = reasons[photo.id]
         cell.badge.stringValue = photo.favorite ? "♥" : ""
         let key = "\(generation)-\(photo.id)"
         if let cached = cache.object(forKey: key as NSString) {
@@ -259,7 +439,7 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
         let photo = photos[index]
         let panel = NSAlert()
         panel.messageText = String(photo.date.prefix(10)) + "  ·  \(photo.width) × \(photo.height)"
-        panel.informativeText = photo.caption
+        panel.informativeText = photo.caption + (reasons[photo.id].map { "\n\nWhy it was picked\n" + $0 } ?? "")
         let preview = NSImageView(frame: NSRect(x: 0, y: 0, width: 560, height: 390))
         preview.imageScaling = .scaleProportionallyUpOrDown
         preview.setAccessibilityLabel(photo.caption)

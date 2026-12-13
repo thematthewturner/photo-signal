@@ -10,6 +10,8 @@ package struct Photo: Identifiable, Sendable, Hashable {
     package let caption: String
     package let width: Int
     package let height: Int
+    let month: String
+    package let revision: String?
     let path: String
     let hash: String
 }
@@ -27,12 +29,12 @@ package struct Library: Sendable {
             }.sorted(by: >)
     }
 
-    private func validMonth(_ month: String) -> Bool {
+    func validMonth(_ month: String) -> Bool {
         month.range(of: #"^[0-9]{4}-(0[1-9]|1[0-2])$"#, options: .regularExpression) != nil && month.count == 7
     }
 
     /// Return only the requested window of display fields. Keep large JSON out of the UI model.
-    package func page(month: String, query: String, favorites: Bool, offset: Int = 0) throws -> [Photo] {
+    package func page(month: String, query: String, favorites: Bool, offset: Int = 0, ids: [String]? = nil) throws -> [Photo] {
         guard validMonth(month), offset >= 0, query.count <= 500 else { throw CatalogIssue.invalid }
         let run = base.appendingPathComponent("cloud-index/\(month)/run.sqlite")
         let catalog = base.appendingPathComponent("catalog.sqlite")
@@ -50,6 +52,11 @@ package struct Library: Sendable {
                               "j.source_modified_at IS a.modified_at", "s.source_modified_at IS a.modified_at",
                               "s.input_sha256=coalesce(j.analysis_input_sha256,j.input_sha256)"]
             var parameters = [String]()
+            if let ids {
+                guard !ids.isEmpty, ids.count <= 200 else { throw CatalogIssue.invalid }
+                conditions.append("a.asset_id IN (" + Array(repeating: "?", count: ids.count).joined(separator: ",") + ")")
+                parameters += ids
+            }
             if favorites { conditions.append("a.favorite=1") }
             let tokens = query.split { !$0.isLetter && !$0.isNumber }
             if !tokens.isEmpty {
@@ -59,7 +66,7 @@ package struct Library: Sendable {
             parameters.append(String(offset))
             try reader.rows("""
                 SELECT a.asset_id,a.created_at,a.favorite,a.width,a.height,j.path,j.input_sha256,
-                       json_extract(s.classification_json,'$.caption')
+                       json_extract(s.classification_json,'$.caption'),a.modified_at
                 FROM jobs j JOIN library.assets a USING(asset_id)
                 JOIN library.semantic_metadata s USING(asset_id)
                 WHERE \(conditions.joined(separator: " AND "))
@@ -71,14 +78,14 @@ package struct Library: Sendable {
                 }
                 photos.append(Photo(id: text(0), date: text(1), favorite: sqlite3_column_int(row, 2) != 0,
                                     caption: text(7), width: Int(sqlite3_column_int(row, 3)),
-                                    height: Int(sqlite3_column_int(row, 4)), path: text(5), hash: text(6)))
+                                    height: Int(sqlite3_column_int(row, 4)), month: month, revision: sqlite3_column_type(row, 8) == SQLITE_NULL ? nil : text(8), path: text(5), hash: text(6)))
             }
         }
         return photos
     }
 
-    package func thumbnail(_ photo: Photo, month: String, size: Int) throws -> CGImage {
-        guard validMonth(month), (1...768).contains(size) else { throw CatalogIssue.invalid }
+    func verifiedBytes(_ photo: Photo, month: String) throws -> Data {
+        guard validMonth(month), photo.month == month else { throw CatalogIssue.invalid }
         // Resolve historical absolute paths within the active copy, never the source catalog.
         let file = URL(fileURLWithPath: photo.path)
         guard file.deletingLastPathComponent().lastPathComponent == "images-768",
@@ -93,8 +100,14 @@ package struct Library: Sendable {
         defer { try? handle.close() }
         let limit = 4 * 1024 * 1024
         guard let data = try handle.read(upToCount: limit + 1), data.count <= limit,
-              SHA256.hash(data: data).map({String(format: "%02x", $0)}).joined() == photo.hash,
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              SHA256.hash(data: data).map({String(format: "%02x", $0)}).joined() == photo.hash else { throw CatalogIssue.invalid }
+        return data
+    }
+
+    package func thumbnail(_ photo: Photo, month: String, size: Int) throws -> CGImage {
+        guard (1...768).contains(size) else { throw CatalogIssue.invalid }
+        let data = try verifiedBytes(photo, month: month)
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
