@@ -16,6 +16,6 @@ let package = Package(
                 swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(name: "Viewer", dependencies: ["LegacyUI"], path: "Viewer"),
         .executableTarget(name: "Indexer", dependencies: ["LegacyUI"], path: "Agent"),
-        .executableTarget(name: "CoreChecks", dependencies: ["PhotoSignalCore"], path: "tests/swift")
+        .executableTarget(name: "CoreChecks", dependencies: ["PhotoSignalCore", "LegacyUI"], path: "tests/swift")
     ]
 )

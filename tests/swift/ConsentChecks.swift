@@ -15,6 +15,11 @@ struct ConsentChecks {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
+        if CommandLine.arguments.contains("--ui-checks") {
+            try checkLibrary(root: root, preserve: true)
+            try await exerciseLibrary(root: root)
+            return
+        }
         checkFingerprint()
         try checkLedger(root: root.appendingPathComponent("ledger"))
         try await checkTransport(root: root.appendingPathComponent("transport"))

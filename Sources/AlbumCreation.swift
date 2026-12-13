@@ -3,9 +3,8 @@ import Photos
 import PhotoSignalCore
 
 enum AlbumCreation {
-    @MainActor static func review(month: String, ids: [String], proposed: String,
+    @MainActor static func review(library: Library = Library(base: CatalogScan.base), month: String, ids: [String], proposed: String,
                                   selected: [Photo]? = nil) async -> String? {
-        let library = Library(base: CatalogScan.base)
         do {
             let photos = try await Task.detached { try library.reviewedPhotos(month: month, ids: ids) }.value
             guard selected == nil || selected == photos else { return nil }

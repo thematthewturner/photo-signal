@@ -61,10 +61,11 @@ private final class PhotoGrid: NSCollectionView {
 }
 
 @MainActor
-final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegate, NSSearchFieldDelegate {
+package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegate, NSSearchFieldDelegate {
     private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 760),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-    private let library = Library(base: CatalogScan.base)
+    private let library: Library
+    private let base: URL
     private let grid = PhotoGrid()
     private let layout = NSCollectionViewFlowLayout()
     private let search = NSSearchField()
@@ -81,7 +82,11 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
     private var more = false
     private var month = ""
 
-    override init() {
+    override convenience init() { self.init(base: CatalogScan.base) }
+
+    package init(base: URL) {
+        self.base = base
+        library = Library(base: base)
         super.init()
         cache.totalCostLimit = 64 * 1024 * 1024
         queue.maxConcurrentOperationCount = 4
@@ -159,7 +164,7 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
         ])
     }
 
-    func show() {
+    package func show() {
         window.makeKeyAndOrderFront(nil)
         refreshMonths()
     }
@@ -237,7 +242,7 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
         Task {
             defer { button.isEnabled = true }
             do {
-                let plan = try await request.interpret(base: CatalogScan.base, confirmed: true)
+                let plan = try await request.interpret(base: base, confirmed: true)
                 guard generation == current, question == search.stringValue else { return }
                 let preview = NSAlert()
                 preview.messageText = "Review search filters"
@@ -261,7 +266,7 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
         let current = generation
         Task { [month] in
             defer { button.isEnabled = true }
-            let result = await AlbumCreation.review(month: month, ids: selection.map(\.id), proposed: "", selected: selection)
+            let result = await AlbumCreation.review(library: library, month: month, ids: selection.map(\.id), proposed: "", selected: selection)
             if generation == current {
                 status.stringValue = result == nil ? "Album cancelled or unavailable. Check access and selection." : "Album created in Photos."
             }
@@ -344,7 +349,7 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
         layout.itemSize = NSSize(width: slider.doubleValue, height: slider.doubleValue)
     }
 
-    func controlTextDidChange(_ obj: Notification) { reload() }
+    package func controlTextDidChange(_ obj: Notification) { reload() }
 
     @objc private func reload() {
         task?.cancel()
@@ -394,11 +399,11 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
         }
     }
 
-    func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
+    package func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
         photos.count
     }
 
-    func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
+    package func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
         let cell = grid.makeItem(withIdentifier: PhotoCell.identifier, for: indexPath) as! PhotoCell
         let photo = photos[indexPath.item]
         cell.view.setAccessibilityLabel("\(photo.date.prefix(10)) \(photo.caption) \(photo.favorite ? "Favorite" : "")")
