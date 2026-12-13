@@ -1,0 +1,95 @@
+import Foundation
+import SQLite3
+import PhotoSignalCore
+import Darwin
+
+private let contract = IndexContract(prompt: Data("prompt".utf8), schema: Data("schema".utf8))
+private let sample = IndexInput(asset: "sample", version: "1", preview: "fixture", path: "unit", sample: "1")
+
+func crashLedgerChild(root: URL) throws {
+    let ledger = try IndexLedger(base: root, month: "2000-02", contract: contract)
+    _ = try ledger.reserve(sample) { true }
+    kill(getpid(), SIGKILL)
+}
+
+private func expect(_ error: IndexIssue, _ body: () throws -> Void) throws {
+    do {
+        try body()
+        fatalError("Expected ledger rejection")
+    } catch let actual as IndexIssue {
+        precondition(actual == error)
+    }
+}
+
+private func inspectLedger(_ file: URL, sql: String) throws -> String {
+    var db: OpaquePointer?
+    defer { sqlite3_close(db) }
+    guard sqlite3_open_v2(file.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { throw CatalogIssue.missing }
+    var stmt: OpaquePointer?
+    defer { sqlite3_finalize(stmt) }
+    guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, sqlite3_step(stmt) == SQLITE_ROW,
+          let result = sqlite3_column_text(stmt, 0) else { throw CatalogIssue.invalid }
+    return String(cString: result)
+}
+
+func checkLedger(root: URL) throws {
+    try expect(.invalidUsage) { _ = try Pricing(input: 3, output: 1, cached: 4) }
+    let price = try Pricing(input: 10, output: 5, cached: 5)
+    precondition(price.cost == 3400)
+    let month = "2000-01"
+    let db = root.appendingPathComponent("cloud-index/2000-01/run.sqlite")
+    do {
+        let ledger = try IndexLedger(base: root, month: month, contract: contract)
+        try expect(.busy) { _ = try IndexLedger(base: root, month: "2000-02", contract: contract) }
+        try expect(.consent) { _ = try ledger.reserve(sample) { false } }
+        let before = try inspectLedger(db, sql: "SELECT count(*) FROM attempts")
+        precondition(before == "0")
+        let id = try ledger.reserve(sample) { true }
+        let visible = try inspectLedger(db, sql: "SELECT status FROM attempts WHERE reservation>0 AND cost IS NULL")
+        precondition(visible == "running")
+        try expect(.busy) { _ = try ledger.reserve(sample) { true } }
+        try ledger.settle(id, usage: price, classification: "{}", seconds: 1)
+        precondition(ledger.totals.spent == price.cost && ledger.totals.held == 0)
+        try expect(.review) { try ledger.settle(id, usage: price, classification: "{}", seconds: 1) }
+        try expect(.review) { _ = try ledger.reserve(sample) { true } }
+    }
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+    process.arguments = ["--crash-ledger-test", root.path]
+    try process.run()
+    process.waitUntilExit()
+    precondition(process.terminationReason == .uncaughtSignal && process.terminationStatus == SIGKILL)
+    do {
+        let ledger = try IndexLedger(base: root, month: "2000-02", contract: contract)
+        precondition(ledger.interrupted && ledger.totals.held >= Pricing.reservation)
+        try expect(.interrupted) { _ = try ledger.reserve(sample) { true } }
+    }
+    let interrupted = root.appendingPathComponent("cloud-index/2000-02/run.sqlite")
+    let state = try inspectLedger(interrupted, sql: "SELECT status FROM attempts WHERE cost IS NULL")
+    precondition(state == "unknown")
+    do {
+        let ledger = try IndexLedger(base: root, month: "2000-03", contract: contract)
+        let other = IndexInput(asset: "sample", version: "1", preview: "changed", path: "unit", sample: "2")
+        try expect(.review) { _ = try ledger.reserve(other) { true } }
+        try expect(.review) { _ = try ledger.reserve(sample) { true } }
+        let new = IndexInput(asset: "other", version: "1", preview: "new", path: "unit", sample: "3")
+        let id = try ledger.reserve(new) { true }
+        try ledger.settle(id, usage: nil, classification: nil, seconds: 1)
+        precondition(ledger.totals.held >= 2 * Pricing.reservation)
+        try expect(.interrupted) { _ = try ledger.reserve(new) { true } }
+    }
+    var connection: OpaquePointer?
+    precondition(sqlite3_open(db.path, &connection) == SQLITE_OK)
+    precondition(sqlite3_exec(connection, "UPDATE attempts SET cost=34.99", nil, nil, nil) == SQLITE_OK)
+    sqlite3_close(connection)
+    do {
+        let ledger = try IndexLedger(base: root, month: "2000-04", contract: contract)
+        let fresh = IndexInput(asset: "last", version: "1", preview: "last", path: "unit", sample: "4")
+        try expect(.budget) { _ = try ledger.reserve(fresh) { true } }
+    }
+    try FileManager.default.moveItem(at: db.deletingLastPathComponent(), to: root.appendingPathComponent("removed-month"))
+    do {
+        _ = try IndexLedger(base: root, month: "2000-04", contract: contract)
+        fatalError("Missing ledger was counted as zero")
+    } catch CatalogIssue.missing {}
+}
