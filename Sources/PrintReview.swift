@@ -61,7 +61,7 @@ private enum CurrentRender {
 }
 
 @MainActor enum PrintReview {
-    static func start(_ photos: [Photo], library: Library, month: String) async {
+    static func start(_ photos: [Photo], library: Library) async {
         let setup = NSAlert()
         setup.messageText = "Review \(photos.count) prints for Mpix"
         setup.informativeText = "Read current full-resolution versions from Photos. Review each 8×10 proof before writing a local sRGB JPEG. No uploads, orders or edits to Photos."
@@ -98,7 +98,7 @@ private enum CurrentRender {
             let rank = offset + 1
             do {
                 let proof = try await Task.detached(priority: .userInitiated) {
-                    guard try library.reviewedPhotos(month: month, ids: [photo.id]) == [photo] else {
+                    guard try library.reviewedPhotos(month: photo.month, ids: [photo.id]) == [photo] else {
                         throw RenderIssue.changed
                     }
                     return try autoreleasepool { try CurrentRender.proof(photo, network: network, fit: fit) }

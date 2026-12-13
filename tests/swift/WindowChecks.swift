@@ -32,11 +32,22 @@ import PhotoSignalCore
     RunLoop.main.add(timer, forMode: .modalPanel)
 }
 
-@MainActor func exerciseLibrary(root: URL) async throws {
-    FileHandle.standardError.write(Data("Starting UI checks\n".utf8))
+@MainActor func runWindowChecks(root: URL) {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
-    app.finishLaunching()
+    Task { @MainActor in
+        do { try await exerciseLibrary(root: root) }
+        catch { fatalError("Window exercise failed") }
+        app.stop(nil)
+        app.postEvent(NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0)!, atStart: true)
+    }
+    app.run()
+}
+
+@MainActor private func exerciseLibrary(root: URL) async throws {
+    FileHandle.standardError.write(Data("Starting UI checks\n".utf8))
+    let app = NSApplication.shared
     let controller = LibraryWindow(base: root)
     defer { withExtendedLifetime(controller) {} }
     controller.show()
@@ -94,5 +105,12 @@ import PhotoSignalCore
     precondition(!album.isEnabled)
     try await until("album cancellation") { album.isEnabled }
     precondition(!FileManager.default.fileExists(atPath: root.appendingPathComponent("viewer-usage.sqlite").path))
+    button("Highlights").performClick(nil)
+    try await until("yearly highlights") { app.windows.contains { $0.title == "Photo Signal Highlights" && $0.isVisible } }
+    let gallery = app.windows.first { $0.title == "Photo Signal Highlights" }!
+    gallery.contentView?.layoutSubtreeIfNeeded()
+    FileHandle.standardError.write(Data("Highlights window visible\n".utf8))
+    try await Task.sleep(for: .milliseconds(300))
+    gallery.orderOut(nil)
     FileHandle.standardError.write(Data("Synthetic Library UI checks passed\n".utf8))
 }

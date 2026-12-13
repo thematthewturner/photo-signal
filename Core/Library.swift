@@ -10,7 +10,7 @@ package struct Photo: Identifiable, Sendable, Hashable {
     package let caption: String
     package let width: Int
     package let height: Int
-    let month: String
+    package let month: String
     package let revision: String?
     let path: String
     let hash: String

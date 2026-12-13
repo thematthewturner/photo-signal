@@ -17,11 +17,12 @@ struct ConsentChecks {
         defer { try? FileManager.default.removeItem(at: root) }
         if CommandLine.arguments.contains("--ui-checks") {
             try checkLibrary(root: root, preserve: true)
-            try await exerciseLibrary(root: root)
+            runWindowChecks(root: root)
             return
         }
         checkFingerprint()
         try checkPrint(root: root)
+        try checkHighlights(root: root.appendingPathComponent("highlights"))
         try checkLedger(root: root.appendingPathComponent("ledger"))
         try await checkTransport(root: root.appendingPathComponent("transport"))
         try await checkViewerAI(root: root)

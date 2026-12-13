@@ -36,6 +36,15 @@ func checkBatch(root: URL) async throws {
     let library = Library(base: root)
     let rows = try library.page(month: month, query: "frame", favorites: false)
     precondition(rows.count == 1 && !rows[0].favorite)
+    let highlights = try library.highlights(year: "2000", personalized: false)
+    precondition(highlights.count == 1 && highlights[0].score == 60)
+    try library.rate(highlights[0], keeper: 2)
+    let rated = try library.highlights(year: "2000", personalized: false)
+    precondition(rated[0].rating == 2)
+    do {
+        _ = try library.highlights(year: "2000", personalized: true)
+        fatalError("Training with one rating should fail")
+    } catch HighlightError.insufficientRatings {}
     try await checkPicks(library: library, rows: rows, month: month)
     let selection = try library.reviewedPhotos(month: month, ids: rows.map(\.id))
     let album = try AlbumReview(title: " Sample ", selected: selection, allowed: Set(rows))

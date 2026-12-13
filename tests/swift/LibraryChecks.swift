@@ -26,11 +26,12 @@ func checkLibrary(root: URL, preserve: Bool = false) throws {
         precondition(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
     }
     write(root.appendingPathComponent("catalog.sqlite"), """
+        CREATE TABLE people(asset_id,source);
         CREATE TABLE assets(asset_id TEXT PRIMARY KEY,created_at,favorite,width,height,media_type,active,modified_at);
         CREATE TABLE semantic_metadata(asset_id TEXT PRIMARY KEY,source_modified_at,input_sha256,classification_json);
         CREATE VIRTUAL TABLE search_fts USING fts5(asset_id UNINDEXED,text);
         INSERT INTO assets VALUES('a','2000-01-02',1,8,8,1,1,'v1'),('b','2000-01-01',0,8,8,1,1,'v2');
-        INSERT INTO semantic_metadata SELECT asset_id,'v1','\(hash)','{"caption":"blue"}' FROM assets;
+        INSERT INTO semantic_metadata SELECT asset_id,'v1','\(hash)','{"caption":"blue","image_type":"photo"}' FROM assets;
         INSERT INTO search_fts SELECT asset_id,'blue' FROM assets;
         """)
     write(folder.appendingPathComponent("run.sqlite"), """

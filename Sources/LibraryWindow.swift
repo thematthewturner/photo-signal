@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import PhotoSignalCore
 
 private final class PhotoCell: NSCollectionViewItem {
@@ -66,6 +67,7 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
     private let library: Library
     private let base: URL
+    private var highlightsWindow: NSWindow?
     private let grid = PhotoGrid()
     private let layout = NSCollectionViewFlowLayout()
     private let search = NSSearchField()
@@ -95,8 +97,8 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         window.minSize = NSSize(width: 820, height: 540)
         window.isReleasedWhenClosed = false
         window.center()
-        let heading = NSTextField(labelWithString: "Library")
-        heading.font = .systemFont(ofSize: 25, weight: .bold)
+        let heading = NSButton(title: "Highlights", target: self, action: #selector(openHighlights))
+        heading.toolTip = "Yearly picks and keeper ratings"
         monthPicker.target = self
         monthPicker.action = #selector(reload)
         monthPicker.setAccessibilityLabel("Indexed month")
@@ -260,13 +262,27 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         }
     }
 
+    @objc private func openHighlights() {
+        let years = Set(monthPicker.itemTitles.map { String($0.prefix(4)) }).sorted(by: >)
+        guard !years.isEmpty else { status.stringValue = "No indexed years available."; return }
+        if let existing = highlightsWindow, existing.isVisible { existing.makeKeyAndOrderFront(nil); return }
+        let gallery = HighlightsGallery(library: library, years: years, year: String(month.prefix(4)))
+        let panel = NSWindow(contentViewController: NSHostingController(rootView: gallery))
+        panel.title = "Photo Signal Highlights"
+        panel.isReleasedWhenClosed = false
+        panel.setContentSize(NSSize(width: 1050, height: 740))
+        panel.center()
+        highlightsWindow = panel
+        panel.makeKeyAndOrderFront(nil)
+    }
+
     @objc private func reviewPrints(_ button: NSButton) {
         let selection = selectedPhotos
         guard !selection.isEmpty else { status.stringValue = "Select photos for printing."; return }
         button.isEnabled = false
-        Task { [month] in
+        Task {
             defer { button.isEnabled = true }
-            await PrintReview.start(selection, library: library, month: month)
+            await PrintReview.start(selection, library: library)
         }
     }
 
