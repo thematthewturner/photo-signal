@@ -75,6 +75,7 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
     private let cache = NSCache<NSString, NSImage>()
     private let queue = OperationQueue()
     private var photos = [Photo]()
+    private var reasons = [String:String]()
     private var task: Task<Void, Never>?
     private var generation = UUID()
     private var more = false
@@ -118,7 +119,8 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
         status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let album = NSButton(title: "Create Album…", target: self, action: #selector(createAlbum))
         let ai = NSButton(title: "AI Search…", target: self, action: #selector(interpretSearch))
-        let footer = NSStackView(views: [loading, status, NSView(), ai, save, browse, album])
+        let picks = NSButton(title: "Best Picks…", target: self, action: #selector(chooseBest))
+        let footer = NSStackView(views: [loading, status, NSView(), ai, picks, save, browse, album])
         grid.collectionViewLayout = layout
         layout.itemSize = NSSize(width: 186, height: 186)
         layout.minimumInteritemSpacing = 5
@@ -175,6 +177,39 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
 
     private var selectedPhotos: [Photo] {
         grid.selectionIndexPaths.map(\.item).sorted().compactMap { photos.indices.contains($0) ? photos[$0] : nil }
+    }
+
+    @objc private func chooseBest(_ button: NSButton) {
+        let selected = selectedPhotos
+        guard (1...60).contains(selected.count) else {
+            status.stringValue = "Select 1–60 photos for visual review."
+            return
+        }
+        guard let request = PickReview.request(photos: selected, month: month) else { return }
+        button.isEnabled = false
+        let current = generation
+        status.stringValue = "Reviewing \(selected.count) photos…"
+        Task { [month] in
+            defer { button.isEnabled = true }
+            do {
+                let picks = try await request.choose(library: library, confirmed: true)
+                guard generation == current else { return }
+                guard selectedPhotos == selected else {
+                    status.stringValue = "Selection changed. Suggestions discarded."
+                    return
+                }
+                guard let keep = PickReview.review(picks, library: library, month: month) else {
+                    status.stringValue = "Suggestions not applied."
+                    return
+                }
+                reasons = Dictionary(uniqueKeysWithValues: picks.filter { keep.contains($0.photo.id) }.map { ($0.photo.id, $0.reason) })
+                grid.selectionIndexPaths = Set(photos.indices.filter { keep.contains(photos[$0].id) }
+                    .map { IndexPath(item: $0, section: 0) })
+                status.stringValue = "\(keep.count) picks selected"
+            } catch {
+                if generation == current { status.stringValue = "Review unavailable. Selection preserved. No automatic retry." }
+            }
+        }
     }
 
     @objc private func interpretSearch(_ button: NSButton) {
@@ -250,7 +285,7 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         do {
-            try library.saveCollection(title: name.stringValue, month: month, photos: selected)
+            try library.saveCollection(title: name.stringValue, month: month, photos: selected, reasons: reasons)
             status.stringValue = "Saved \(selected.count) photos to Collections."
         } catch CatalogIssue.invalid {
             status.stringValue = "Use a collection name between 1 and 120 characters."
@@ -293,6 +328,7 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
                     favorites.state = .off
                     more = false
                     grid.deselectAll(nil)
+                    reasons = item.reasons(for: found)
                     photos = found
                     grid.reloadData()
                     grid.enclosingScrollView?.contentView.scroll(to: .zero)
@@ -317,6 +353,7 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
         generation = UUID()
         month = monthPicker.titleOfSelectedItem ?? ""
         more = !month.isEmpty
+        reasons.removeAll()
         photos = []
         grid.reloadData()
         grid.enclosingScrollView?.contentView.scroll(to: .zero)
@@ -365,6 +402,7 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
         let cell = grid.makeItem(withIdentifier: PhotoCell.identifier, for: indexPath) as! PhotoCell
         let photo = photos[indexPath.item]
         cell.view.setAccessibilityLabel("\(photo.date.prefix(10)) \(photo.caption) \(photo.favorite ? "Favorite" : "")")
+        cell.view.toolTip = reasons[photo.id]
         cell.badge.stringValue = photo.favorite ? "♥" : ""
         let key = "\(generation)-\(photo.id)"
         if let cached = cache.object(forKey: key as NSString) {
@@ -396,7 +434,7 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
         let photo = photos[index]
         let panel = NSAlert()
         panel.messageText = String(photo.date.prefix(10)) + "  ·  \(photo.width) × \(photo.height)"
-        panel.informativeText = photo.caption
+        panel.informativeText = photo.caption + (reasons[photo.id].map { "\n\nWhy it was picked\n" + $0 } ?? "")
         let preview = NSImageView(frame: NSRect(x: 0, y: 0, width: 560, height: 390))
         preview.imageScaling = .scaleProportionallyUpOrDown
         preview.setAccessibilityLabel(photo.caption)

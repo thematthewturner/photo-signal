@@ -84,8 +84,8 @@ package struct Library: Sendable {
         return photos
     }
 
-    package func thumbnail(_ photo: Photo, month: String, size: Int) throws -> CGImage {
-        guard validMonth(month), (1...768).contains(size) else { throw CatalogIssue.invalid }
+    func verifiedBytes(_ photo: Photo, month: String) throws -> Data {
+        guard validMonth(month), photo.month == month else { throw CatalogIssue.invalid }
         // Resolve historical absolute paths within the active copy, never the source catalog.
         let file = URL(fileURLWithPath: photo.path)
         guard file.deletingLastPathComponent().lastPathComponent == "images-768",
@@ -100,8 +100,14 @@ package struct Library: Sendable {
         defer { try? handle.close() }
         let limit = 4 * 1024 * 1024
         guard let data = try handle.read(upToCount: limit + 1), data.count <= limit,
-              SHA256.hash(data: data).map({String(format: "%02x", $0)}).joined() == photo.hash,
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              SHA256.hash(data: data).map({String(format: "%02x", $0)}).joined() == photo.hash else { throw CatalogIssue.invalid }
+        return data
+    }
+
+    package func thumbnail(_ photo: Photo, month: String, size: Int) throws -> CGImage {
+        guard (1...768).contains(size) else { throw CatalogIssue.invalid }
+        let data = try verifiedBytes(photo, month: month)
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,

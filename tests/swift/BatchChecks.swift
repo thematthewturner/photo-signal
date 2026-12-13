@@ -36,6 +36,7 @@ func checkBatch(root: URL) async throws {
     let library = Library(base: root)
     let rows = try library.page(month: month, query: "frame", favorites: false)
     precondition(rows.count == 1 && !rows[0].favorite)
+    try await checkPicks(library: library, rows: rows, month: month)
     let selection = try library.reviewedPhotos(month: month, ids: rows.map(\.id))
     let album = try AlbumReview(title: " Sample ", selected: selection, allowed: Set(rows))
     var writes = 0
@@ -64,9 +65,10 @@ func checkBatch(root: URL) async throws {
     precondition(writes == 0)
     try album.commit(confirmed: true, current: rows, accessible: accessible, create: record)
     precondition(writes == 1)
-    try library.saveCollection(title: " Example ", month: month, photos: rows)
+    try library.saveCollection(title: " Example ", month: month, photos: rows, reasons: [rows[0].id:"strong lines"])
     let collections = try library.collections()
     let resolved = try library.resolve(collections[0])
+    precondition(collections[0].reasons(for: resolved)[rows[0].id] == "strong lines")
     precondition(collections.count == 1 && collections[0].title == "Example" && resolved == rows)
     for invalid in [[],rows + rows] {
         do {

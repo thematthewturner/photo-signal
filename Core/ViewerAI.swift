@@ -40,6 +40,24 @@ package struct SearchRequest: Sendable {
 
     package func interpret(base: URL, confirmed: Bool, transport: (any ModelTransport)? = nil) async throws -> Filters {
         guard confirmed else { throw IndexIssue.consent }
+        return try await model.request(payload, base: base, kind: "search", maximum: 512, transport: transport) { bytes in
+            guard let object = try JSONSerialization.jsonObject(with: bytes) as? [String:Any],
+                  Set(object.keys) == ["terms","favorites"] else { throw ServiceFailure.invalidResponse }
+            let filters = try JSONDecoder().decode(Filters.self, from: bytes)
+            guard (1...8).contains(filters.terms.count), filters.terms.allSatisfy({ term in
+                (1...48).contains(term.count) && term.allSatisfy { $0.isLetter || $0.isNumber }
+            }) else { throw ServiceFailure.invalidResponse }
+            return filters
+        }
+    }
+}
+
+extension ViewerModel {
+    private struct Envelope: Decodable { let usage: Completion.Usage }
+    func request<T: Sendable>(_ payload: Data, base: URL, kind: String, maximum: Int,
+                              transport: (any ModelTransport)?, validate: (Data) throws -> T) async throws -> T {
+        let model = self
+        try Task.checkCancellation()
         let client = try transport ?? Fireworks()
         let db = try Store(base.appendingPathComponent("viewer-usage.sqlite"))
         try db.script("""
@@ -47,12 +65,11 @@ package struct SearchRequest: Sendable {
               status TEXT,input INTEGER,output INTEGER,estimated_usd REAL);
             """)
         let id = UUID().uuidString
-        try db.execute("INSERT INTO requests(id,created,model,kind,status) VALUES(?,?,?,'search','unknown')",
-                       [.text(id),.text(Date().ISO8601Format()),.text(model.rawValue)])
+        try db.execute("INSERT INTO requests(id,created,model,kind,status) VALUES(?,?,?,?,'unknown')",
+                       [.text(id),.text(Date().ISO8601Format()),.text(model.rawValue),.text(kind)])
         let data = try await client.send(payload)
-        struct Envelope: Decodable { let usage: Completion.Usage }
         let usage = try JSONDecoder().decode(Envelope.self, from: data).usage
-        guard (1...1_048_576).contains(usage.prompt_tokens), (0...512).contains(usage.completion_tokens)
+        guard (1...1_048_576).contains(usage.prompt_tokens), (0...maximum).contains(usage.completion_tokens)
         else { throw IndexIssue.invalidUsage }
         try db.execute("UPDATE requests SET status='received',input=?,output=?,estimated_usd=? WHERE id=?",
             [.int(Int64(usage.prompt_tokens)),.int(Int64(usage.completion_tokens)),
@@ -61,13 +78,8 @@ package struct SearchRequest: Sendable {
             throw ServiceFailure.invalidResponse
         }
         let bytes = Data(content.utf8)
-        guard let object = try JSONSerialization.jsonObject(with: bytes) as? [String:Any],
-              Set(object.keys) == ["terms","favorites"] else { throw ServiceFailure.invalidResponse }
-        let filters = try JSONDecoder().decode(Filters.self, from: bytes)
-        guard (1...8).contains(filters.terms.count), filters.terms.allSatisfy({ term in
-            (1...48).contains(term.count) && term.allSatisfy { $0.isLetter || $0.isNumber }
-        }) else { throw ServiceFailure.invalidResponse }
+        let result = try validate(bytes)
         try db.execute("UPDATE requests SET status='validated' WHERE id=?", [.text(id)])
-        return filters
+        return result
     }
 }

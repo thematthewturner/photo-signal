@@ -5,11 +5,20 @@ package struct PhotoCollection: Codable, Sendable, Equatable {
         let id: String
         let revision: String?
         let digest: String
+        let reason: String?
     }
     let id: UUID
     package let title: String
     package let month: String
     let members: [Member]
+    package func reasons(for photos: [Photo]) -> [String:String] {
+        let visible = Set(photos.map(\.id))
+        var reasons = [String:String]()
+        for member in members where visible.contains(member.id) {
+            reasons[member.id] = member.reason
+        }
+        return reasons
+    }
     package var count: Int { members.count }
 
     func validate() throws {
@@ -23,11 +32,11 @@ package struct PhotoCollection: Codable, Sendable, Equatable {
 extension Library {
     private var folder: URL { base.appendingPathComponent("collections-v1", isDirectory: true) }
 
-    package func saveCollection(title: String, month: String, photos: [Photo]) throws {
+    package func saveCollection(title: String, month: String, photos: [Photo], reasons: [String:String] = [:]) throws {
         guard validMonth(month), photos.allSatisfy({ $0.month == month }) else { throw CatalogIssue.invalid }
         let item = PhotoCollection(id: UUID(), title: title.trimmingCharacters(in: .whitespacesAndNewlines),
                                    month: month, members: photos.map {
-            .init(id: $0.id, revision: $0.revision, digest: $0.hash)
+            .init(id: $0.id, revision: $0.revision, digest: $0.hash, reason: reasons[$0.id])
         })
         try item.validate()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
