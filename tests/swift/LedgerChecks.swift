@@ -54,7 +54,8 @@ func checkLedger(root: URL) throws {
         try expect(.review) { _ = try ledger.reserve(sample) { true } }
     }
     let process = Process()
-    process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+    guard let executable = Bundle.main.executableURL else { throw CatalogIssue.missing }
+    process.executableURL = executable
     process.arguments = ["--crash-ledger-test", root.path]
     try process.run()
     process.waitUntilExit()
