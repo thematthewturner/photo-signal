@@ -37,7 +37,41 @@ func checkHighlights(root: URL) throws {
     precondition(ranked.map(\.id) == ["a","c","b"] && ranked.map(\.score) == [92,63,51])
     let ordered = try library.highlights(year: "2000", personalized: false, varied: false)
     precondition(ordered.map(\.id) == ["a","c","b","e"])
-    for (item,rating) in zip(ranked,[2,0,1]) { try library.rate(item, keeper: rating) }
+    let legacy = Data("""
+        {"methods":["Baseline","Technical","Warmth proxy","Significance proxy"],"examples":[
+            {"id":"a","labels":{"keeper":"Maybe","must":true}},
+            {"id":"b","labels":{"keeper":"Maybe"}},
+            {"id":"c","labels":{"keeper":"Yes"}},
+            {"id":"d","labels":{}},
+            {"id":"e","digest":"changed","labels":{"keeper":"No"}},
+            {"id":"missing","labels":{"keeper":"Yes"}}]}
+        """.utf8)
+    let preview = try library.reviewTraining(legacy)
+    precondition(preview.count == 3 && preview.unversioned == 3 && preview.unavailable == 2 && preview.unrated == 1)
+    let unchanged = try library.highlights(year: "2000", personalized: false)
+    precondition(unchanged.allSatisfy { $0.rating == nil })
+    let database = root.appendingPathComponent("catalog.sqlite")
+    write(database, "UPDATE assets SET active=0 WHERE asset_id='b'")
+    do {
+        _ = try library.importTraining(preview)
+        fatalError("Changed catalog accepted")
+    } catch CatalogIssue.invalid {}
+    write(database, "UPDATE assets SET active=1 WHERE asset_id='b'")
+    let rolledBack = try library.reviewTraining(legacy)
+    precondition(rolledBack.existing == 0 && rolledBack.count == 3)
+    try library.rate(ranked[1], keeper: 0)
+    let added = try library.importTraining(preview)
+    precondition(added == 2)
+    let duplicate = try library.importTraining(preview)
+    precondition(duplicate == 0)
+    let exported = try library.exportTraining()
+    let check = try library.reviewTraining(exported)
+    precondition(check.count == 0 && check.existing == 3 && check.unavailable == 0)
+    let repeated = String(decoding: legacy, as: UTF8.self).replacingOccurrences(of: "missing", with: "a")
+    do {
+        _ = try library.reviewTraining(Data(repeated.utf8))
+        fatalError("Duplicate training example accepted")
+    } catch CatalogIssue.invalid {}
     let learned = try library.highlights(year: "2000", personalized: true)
     precondition(learned.map(\.id) == ["a","b","c"])
     for (pick,expected) in zip(learned,[77.5,48.55,25]) { precondition(abs(pick.score - expected) < 0.00001) }

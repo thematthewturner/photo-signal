@@ -18,12 +18,28 @@ package struct Highlight: Identifiable, Sendable {
         for t in 2...10 {
             for w in 2..<(19-t) {
                 let weights = SIMD3<Double>(Double(t),Double(w),Double(20-t-w)) / 20
-                let scores = samples.map { (($0.0 * weights).sum(), $0.1) }
+                // Sorted score groups let us sum positive pairwise margins without
+                // materializing or traversing the Cartesian product of ratings.
+                var groups = [[Double]](repeating: [], count: 3)
+                for (features, label) in samples {
+                    guard groups.indices.contains(label) else { return nil }
+                    groups[label].append((features * weights).sum())
+                }
+                for i in groups.indices { groups[i].sort() }
                 var loss = 0.0, pairs = 0
-                for (a,y) in scores {
-                    for (b,z) in scores where y > z {
-                        loss += max(0,10-a+b) * Double(y-z)
-                        pairs += 1
+                for y in 1...2 {
+                    for z in 0..<y {
+                        let lower = groups[z]
+                        pairs += groups[y].count * lower.count
+                        var end = lower.count, sum = 0.0
+                        for score in groups[y].reversed() {
+                            let threshold = score - 10
+                            while end > 0 && lower[end - 1] > threshold {
+                                end -= 1
+                                sum += lower[end]
+                            }
+                            loss += max(0, sum - Double(lower.count - end) * threshold) * Double(y-z)
+                        }
                     }
                 }
                 let delta = weights - prior
@@ -69,7 +85,7 @@ package struct Highlight: Identifiable, Sendable {
 }
 
 extension Library {
-    private func ratingStore() throws -> Store {
+    func ratingStore() throws -> Store {
         let db = try Store(base.appendingPathComponent("keeper-ratings.sqlite"))
         try db.script("""
             CREATE TABLE IF NOT EXISTS ratings(asset TEXT, digest TEXT, revision TEXT, technical REAL,

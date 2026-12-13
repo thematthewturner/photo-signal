@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import PhotoSignalCore
 
 struct HighlightsGallery: View {
@@ -23,6 +24,10 @@ struct HighlightsGallery: View {
                 Toggle("Variety", isOn: $state.variety)
                 Toggle("Dark", isOn: $state.dark)
                 Spacer()
+                Menu("Ratings") {
+                    Button("Import Ratings…") { transfer(importing: true) }
+                    Button("Export Ratings…") { transfer(importing: false) }
+                }.fixedSize().disabled(state.loading || state.transferring)
                 Button("Refresh") { state.generation = UUID() }
                 Button("Print (\(state.keep.count))") {
                     let selection = state.picks.filter { state.keep.contains($0.id) }.map(\.photo)
@@ -143,6 +148,7 @@ private final class GalleryState: ObservableObject {
     @Published var status = "Ranking indexed photos…"
     @Published var loading = false
     @Published var printing = false
+    @Published var transferring = false
     @Published var generation = UUID()
     init(year: String = "") { self.year = year }
 }
@@ -153,4 +159,62 @@ private final class CardState: ObservableObject {
     @Published var rating: Int?
     @Published var failed = false
     @Published var saving = false
+}
+
+extension HighlightsGallery {
+    @MainActor private func transfer(importing: Bool) {
+        state.transferring = true
+        Task { @MainActor in
+            defer { state.transferring = false }
+            let result = NSAlert()
+            do {
+                if importing {
+                    let panel = NSOpenPanel()
+                    panel.allowedContentTypes = [.json]
+                    panel.allowsMultipleSelection = false
+                    guard panel.runModal() == .OK, let url = panel.url else { return }
+                    let preview = try await Task.detached { [library] in
+                        let info = try url.resourceValues(forKeys: [.isRegularFileKey,.fileSizeKey])
+                        guard info.isRegularFile == true, let size = info.fileSize, size <= 16 * 1024 * 1024 else {
+                            throw CatalogIssue.invalid
+                        }
+                        return try library.reviewTraining(Data(contentsOf: url))
+                    }.value
+                    let alert = NSAlert()
+                    alert.messageText = "Import \(preview.count) keeper ratings?"
+                    alert.informativeText = """
+                    \(preview.unversioned) matches lack full version information. These ratings will apply to the current indexed photo with the same identifier.
+
+                    \(preview.existing) existing ratings preserved
+                    \(preview.unavailable) unavailable or changed
+                    \(preview.unrated) without a rating
+
+                    The source file stays unchanged.
+                    """
+                    alert.addButton(withTitle: "Cancel")
+                    if preview.count > 0 { alert.addButton(withTitle: "Import") }
+                    guard alert.runModal() == .alertSecondButtonReturn else { return }
+                    let count = try await Task.detached { [library] in try library.importTraining(preview) }.value
+                    result.messageText = "Imported \(count) of \(preview.count) ratings"
+                    state.generation = UUID()
+                } else {
+                    let panel = NSSavePanel()
+                    panel.allowedContentTypes = [.json]
+                    panel.nameFieldStringValue = "Photo Signal Ratings.json"
+                    panel.message = "Private export containing photo identifiers, revisions, hashes, scores and ratings. Choose a new local file."
+                    guard panel.runModal() == .OK, let url = panel.url else { return }
+                    try await Task.detached { [library] in
+                        try library.exportTraining().write(to: url, options: .withoutOverwriting)
+                    }.value
+                    result.messageText = "Saved keeper ratings"
+                }
+            } catch HighlightError.insufficientRatings {
+                result.messageText = "Rate photos before exporting."
+            } catch {
+                result.messageText = importing ? "Import failed. Check the training file and current catalog." :
+                    "Export failed. Choose a new writable file."
+            }
+            result.runModal()
+        }
+    }
 }
