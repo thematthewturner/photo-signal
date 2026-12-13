@@ -112,7 +112,11 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
         loading.isDisplayedWhenStopped = false
         status.textColor = .secondaryLabelColor
         status.font = .systemFont(ofSize: 12)
-        let footer = NSStackView(views: [loading, status, NSView()])
+        let save = NSButton(title: "Save Collection…", target: self, action: #selector(saveCollection))
+        let browse = NSButton(title: "Collections…", target: self, action: #selector(browseCollections))
+        status.lineBreakMode = .byTruncatingTail
+        status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let footer = NSStackView(views: [loading, status, NSView(), save, browse])
         grid.collectionViewLayout = layout
         layout.itemSize = NSSize(width: 186, height: 186)
         layout.minimumInteritemSpacing = 5
@@ -120,7 +124,7 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
         layout.sectionInset = NSEdgeInsets(top: 8, left: 20, bottom: 12, right: 20)
         grid.register(PhotoCell.self, forItemWithIdentifier: PhotoCell.identifier)
         grid.isSelectable = true
-        grid.allowsMultipleSelection = false
+        grid.allowsMultipleSelection = true
         grid.dataSource = self
         grid.delegate = self
         grid.backgroundColors = [.windowBackgroundColor]
@@ -146,7 +150,7 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
             scroll.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -6),
             footer.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
             footer.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
-            footer.heightAnchor.constraint(equalToConstant: 22),
+            footer.heightAnchor.constraint(equalToConstant: 32),
             footer.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -7)
         ])
     }
@@ -165,6 +169,81 @@ final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionVie
             if let previous, months.contains(previous) { monthPicker.selectItem(withTitle: previous) }
             reload()
         } catch { status.stringValue = "Could not read the library. Check access and refresh." }
+    }
+
+    private var selectedPhotos: [Photo] {
+        grid.selectionIndexPaths.map(\.item).sorted().compactMap { photos.indices.contains($0) ? photos[$0] : nil }
+    }
+
+    @objc private func saveCollection() {
+        let selected = selectedPhotos
+        guard !selected.isEmpty else {
+            status.stringValue = "Select photos first. Command-click to select several."
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Save selection (\(selected.count))"
+        alert.informativeText = "This collection stays in Photo Signal. Apple Photos won’t change."
+        let name = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 26))
+        name.placeholderString = "Collection name"
+        alert.accessoryView = name
+        alert.window.initialFirstResponder = name
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        do {
+            try library.saveCollection(title: name.stringValue, month: month, photos: selected)
+            status.stringValue = "Saved \(selected.count) photos to Collections."
+        } catch CatalogIssue.invalid {
+            status.stringValue = "Use a collection name between 1 and 120 characters."
+        } catch { status.stringValue = "Could not save. Your selection is still available." }
+    }
+
+    @objc private func browseCollections() {
+        do {
+            let items = try library.collections()
+            guard !items.isEmpty else {
+                status.stringValue = "Select photos and choose Save Collection to get started."
+                return
+            }
+            let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 340, height: 28))
+            for (i, item) in items.enumerated() {
+                picker.addItem(withTitle: "\(i+1). \(item.title) · \(item.month) · \(item.count)")
+            }
+            let alert = NSAlert()
+            alert.messageText = "Saved collections"
+            alert.accessoryView = picker
+            alert.addButton(withTitle: "Open")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn, items.indices.contains(picker.indexOfSelectedItem) else { return }
+            let item = items[picker.indexOfSelectedItem]
+            let current = generation
+            Task {
+                do {
+                    let found = try await Task.detached(priority: .userInitiated) { [library] in
+                        try library.resolve(item)
+                    }.value
+                    guard generation == current else { return }
+                    task?.cancel()
+                    task = nil
+                    queue.cancelAllOperations()
+                    loading.stopAnimation(nil)
+                    generation = UUID()
+                    month = item.month
+                    monthPicker.selectItem(withTitle: month)
+                    search.stringValue = ""
+                    favorites.state = .off
+                    more = false
+                    grid.deselectAll(nil)
+                    photos = found
+                    grid.reloadData()
+                    grid.enclosingScrollView?.contentView.scroll(to: .zero)
+                    status.stringValue = "\(item.title) · \(found.count) of \(item.count) available · Refresh to exit"
+                } catch {
+                    if generation == current { status.stringValue = "Could not open this collection. Try refreshing." }
+                }
+            }
+        } catch { status.stringValue = "Could not read saved collections." }
     }
 
     @objc private func resize(_ slider: NSSlider) {

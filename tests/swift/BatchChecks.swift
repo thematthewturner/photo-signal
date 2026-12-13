@@ -36,6 +36,16 @@ func checkBatch(root: URL) async throws {
     let library = Library(base: root)
     let rows = try library.page(month: month, query: "frame", favorites: false)
     precondition(rows.count == 1 && !rows[0].favorite)
+    try library.saveCollection(title: " Example ", month: month, photos: rows)
+    let collections = try library.collections()
+    let resolved = try library.resolve(collections[0])
+    precondition(collections.count == 1 && collections[0].title == "Example" && resolved == rows)
+    for invalid in [[],rows + rows] {
+        do {
+            try library.saveCollection(title: "Invalid", month: month, photos: invalid)
+            fatalError("Invalid membership accepted")
+        } catch CatalogIssue.invalid {}
+    }
     try prepare(favorite: true)
     let repeated = try await index(true)
     let saved = try library.page(month: month, query: "PRIVATE-LABEL", favorites: true)
@@ -57,6 +67,9 @@ func checkBatch(root: URL) async throws {
     let visible = try library.page(month: month, query: "", favorites: false)
     let after = await service.calls
     precondition(review == .gaps && visible.isEmpty && after == 1)
+    let outdated = try library.resolve(collections[0])
+    let preserved = try library.collections()
+    precondition(outdated.isEmpty && preserved == collections)
     try NativeIndex.retireEmptyMonth(base: root, month: month, contract: contract)
     let empty = try library.page(month: month, query: "", favorites: false)
     precondition(empty.isEmpty)
