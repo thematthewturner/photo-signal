@@ -111,7 +111,8 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         let zoom = NSSlider(value: 186, minValue: 110, maxValue: 320, target: self, action: #selector(resize(_:)))
         zoom.setAccessibilityLabel("Thumbnail size")
         zoom.widthAnchor.constraint(equalToConstant: 96).isActive = true
-        let bar = NSStackView(views: [heading, monthPicker, favorites, NSView(), zoom, search, refresh])
+        let printButton = NSButton(title: "Print…", target: self, action: #selector(reviewPrints))
+        let bar = NSStackView(views: [heading, monthPicker, favorites, printButton, NSView(), zoom, search, refresh])
         bar.spacing = 14
         loading.style = .spinning
         loading.controlSize = .small
@@ -256,6 +257,16 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
             } catch {
                 if generation == current { status.stringValue = "AI search unavailable. No automatic retry." }
             }
+        }
+    }
+
+    @objc private func reviewPrints(_ button: NSButton) {
+        let selection = selectedPhotos
+        guard !selection.isEmpty else { status.stringValue = "Select photos for printing."; return }
+        button.isEnabled = false
+        Task { [month] in
+            defer { button.isEnabled = true }
+            await PrintReview.start(selection, library: library, month: month)
         }
     }
 

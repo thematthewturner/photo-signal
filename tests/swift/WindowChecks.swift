@@ -74,6 +74,11 @@ import PhotoSignalCore
     dismiss("Cancel")
     button("Best Picks…").performClick(nil)
     FileHandle.standardError.write(Data("Cancelled search and picks\n".utf8))
+    dismiss("Cancel")
+    let printButton = button("Print…")
+    printButton.performClick(nil)
+    precondition(!printButton.isEnabled)
+    try await until("print cancellation") { printButton.isEnabled }
     dismiss("Save", entering: "Synthetic collection")
     button("Save Collection…").performClick(nil)
     let saved = try Library(base: root).collections()
@@ -89,5 +94,5 @@ import PhotoSignalCore
     precondition(!album.isEnabled)
     try await until("album cancellation") { album.isEnabled }
     precondition(!FileManager.default.fileExists(atPath: root.appendingPathComponent("viewer-usage.sqlite").path))
-    FileHandle.standardOutput.write(Data("Synthetic Library UI checks passed\n".utf8))
+    FileHandle.standardError.write(Data("Synthetic Library UI checks passed\n".utf8))
 }

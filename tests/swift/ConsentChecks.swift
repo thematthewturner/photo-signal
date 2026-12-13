@@ -21,6 +21,7 @@ struct ConsentChecks {
             return
         }
         checkFingerprint()
+        try checkPrint(root: root)
         try checkLedger(root: root.appendingPathComponent("ledger"))
         try await checkTransport(root: root.appendingPathComponent("transport"))
         try await checkViewerAI(root: root)
