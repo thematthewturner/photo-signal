@@ -17,8 +17,24 @@ extension Library {
               tag INTEGER NOT NULL, normalized TEXT NOT NULL, UNIQUE(tag,normalized));
             CREATE TABLE IF NOT EXISTS members(group_id TEXT REFERENCES groups_v1(id) ON DELETE CASCADE,
               asset_id TEXT NOT NULL, PRIMARY KEY(group_id,asset_id));
+            CREATE INDEX IF NOT EXISTS member_asset ON members(asset_id,group_id);
             """)
         return db
+    }
+
+    package func memberships(of photo: Photo) throws -> [String] {
+        guard FileManager.default.fileExists(atPath: organization.path) else { return [] }
+        return try CatalogReader.read(organization) { reader in
+            var labels = [String]()
+            try reader.rows("""
+                SELECT name,tag FROM members JOIN groups_v1 ON id=group_id
+                WHERE asset_id=? ORDER BY tag,normalized
+                """, parameters: [photo.id]) { row in
+                guard let name = Store.text(row,0) else { throw CatalogIssue.invalid }
+                labels.append(Store.text(row,1) == "1" ? "#" + name : name)
+            }
+            return labels
+        }
     }
 
     package func groups() throws -> [PhotoGroup] {

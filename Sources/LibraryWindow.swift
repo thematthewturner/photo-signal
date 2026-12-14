@@ -53,6 +53,14 @@ private final class PhotoCell: NSCollectionViewItem {
     }
 }
 
+private final class GroupList: NSView {
+    override var isFlipped: Bool { true }
+}
+
+private final class GroupButton: NSButton {
+    var group: PhotoGroup?
+}
+
 private final class PhotoGrid: NSCollectionView {
     var openDetail: (() -> Void)?
     override func keyDown(with event: NSEvent) {
@@ -104,6 +112,8 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
 
     private func inspectSelection() {
         inspection?.cancel()
+        membership.stringValue = ""
+        membership.toolTip = nil
         inspectorPreview.image = nil
         let selection = selectedPhotos
         guard selection.count == 1, let photo = selection.first else {
@@ -115,12 +125,56 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         inspectorCaption.stringValue = photo.caption.isEmpty ? "No caption available." : photo.caption
         inspection = Task { [library] in
             let image = await Task.detached { try? library.thumbnail(photo, month: photo.month, size: 480) }.value
-            guard !Task.isCancelled, let image else { return }
-            inspectorPreview.image = NSImage(cgImage: image, size: .zero)
+            guard !Task.isCancelled else { return }
+            if let image { inspectorPreview.image = NSImage(cgImage: image, size: .zero) }
+            let names = await Task.detached { try? library.memberships(of: photo) }.value
+            guard !Task.isCancelled else { return }
+            membership.stringValue = names?.joined(separator: "   ·   ") ?? "Groups unavailable"
+            membership.toolTip = names?.joined(separator: "\n")
         }
     }
 
-    private var groupFilter: PhotoGroup?
+    private let groupList = GroupList()
+    private let membership = NSTextField(wrappingLabelWithString: "")
+
+    @objc private func browseGroup(_ sender: GroupButton) {
+        let item = NSMenuItem()
+        item.representedObject = sender.group
+        filterGroup(item)
+    }
+
+    private func refreshGroups() {
+        do {
+            let groups = try library.groups()
+            for view in groupList.subviews { view.removeFromSuperview() }
+            groupList.setFrameSize(NSSize(width: 142, height: max(26, CGFloat(groups.count * 27))))
+            for (index, group) in groups.enumerated() {
+                let button = GroupButton(title: group.name, target: self, action: #selector(browseGroup(_:)))
+                button.group = group
+                button.frame = NSRect(x: 0, y: index * 27, width: 141, height: 26)
+                button.isBordered = false
+                button.alignment = .left
+                button.image = NSImage(systemSymbolName: group.tag ? "tag.fill" : "folder.fill", accessibilityDescription: nil)
+                button.imagePosition = .imageLeading
+                button.font = .systemFont(ofSize: 12, weight: .medium)
+                button.cell?.lineBreakMode = .byTruncatingTail
+                button.toolTip = "\(group.name) · \(group.count) across all months"
+                button.setAccessibilityLabel((group.tag ? "Tag " : "Folder ") + group.name)
+                groupList.addSubview(button)
+            }
+            highlightGroup()
+        } catch { status.stringValue = "Could not read folders and tags." }
+    }
+
+    private func highlightGroup() {
+        for case let button as GroupButton in groupList.subviews {
+            let active = button.group?.id == groupFilter?.id
+            button.contentTintColor = active ? .systemTeal : .secondaryLabelColor
+            button.setAccessibilitySelected(active)
+        }
+    }
+
+    private var groupFilter: PhotoGroup? { didSet { highlightGroup() } }
     private let organize = NSButton(title: "Folders & Tags", target: nil, action: nil)
 
     @objc private func organizePhotos() {
@@ -160,6 +214,8 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         guard let group = sender.representedObject as? PhotoGroup else { return }
         do {
             try library.updateGroup(group, photos: selectedPhotos, remove: remove)
+            refreshGroups()
+            inspectSelection()
             if remove && group.id == groupFilter?.id { reload() }
             else { status.stringValue = "Updated " + group.name }
         } catch { status.stringValue = "Could not update " + group.name }
@@ -182,6 +238,8 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         do {
             try library.createGroup(field.stringValue, tag: tag, photos: selected)
+            refreshGroups()
+            inspectSelection()
             status.stringValue = "Created " + field.stringValue
         } catch { status.stringValue = "Could not save. Use a unique name of 1–100 characters." }
     }
@@ -297,6 +355,14 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         let newFolder = NSButton(title: "New Folder…", target: self, action: #selector(createFolder))
         let newTag = NSButton(title: "New Tag…", target: self, action: #selector(createTag))
         let all = NSButton(title: "All in Month", target: self, action: #selector(showAll))
+        let groupScroll = NSScrollView()
+        groupScroll.documentView = groupList
+        groupScroll.hasVerticalScroller = true
+        groupScroll.autohidesScrollers = true
+        groupScroll.drawsBackground = false
+        groupScroll.widthAnchor.constraint(equalToConstant: 150).isActive = true
+        groupScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 28).isActive = true
+        groupScroll.setContentHuggingPriority(.defaultLow, for: .vertical)
         let sidebar = rail([
             label("Photo Signal", 20, .white), label("L I B R A R Y", 10, accent),
             monthPicker, style(all, "square.grid.2x2"), favorites,
@@ -304,7 +370,7 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
             label("O R G A N I Z E", 10, accent),
             style(newFolder, "folder.badge.plus"), style(newTag, "tag"),
             style(organize, "line.3.horizontal.decrease.circle", accent),
-            style(save, "plus.square.on.square"), NSView(), style(album, "photo.on.rectangle"),
+            groupScroll, style(save, "plus.square.on.square"), style(album, "photo.on.rectangle"),
             style(printButton, "printer")
         ], width: 182)
         for button in [organize, save, browse, album] {
@@ -325,8 +391,12 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         inspectorCaption.widthAnchor.constraint(equalToConstant: 184).isActive = true
         inspectorInfo.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         inspectorInfo.textColor = .secondaryLabelColor
+        membership.font = .systemFont(ofSize: 12, weight: .medium)
+        membership.textColor = accent
+        membership.maximumNumberOfLines = 2
+        membership.widthAnchor.constraint(equalToConstant: 184).isActive = true
         let inspector = rail([label("Inspector", 16, .white), inspectorPreview, inspectorInfo,
-                              label("✦  AI CAPTION", 11, accent), inspectorCaption, NSView(),
+                              label("✦  AI CAPTION", 11, accent), inspectorCaption, membership, NSView(),
                               style(ai, "sparkle.magnifyingglass", accent), style(picks, "wand.and.stars", accent)], width: 216)
         inspector.setCustomSpacing(15, after: inspectorInfo)
         bar.addArrangedSubview(search)
@@ -367,6 +437,7 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
     }
 
     @objc private func refreshMonths() {
+        refreshGroups()
         let previous = monthPicker.titleOfSelectedItem
         do {
             let months = try library.months()

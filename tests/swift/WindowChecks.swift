@@ -92,6 +92,16 @@ import PhotoSignalCore
     }
     let groups = try Library(base: root).groups()
     precondition(groups.count == 2 && groups.allSatisfy { $0.count == 1 })
+    try await until("inspector memberships") {
+        views.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "Weekend   ·   #Weekend" }
+    }
+    let rows = controls(window.contentView!).compactMap { $0 as? NSButton }.filter { $0.title == "Weekend" }
+    precondition(rows.count == 2 && !rows[0].visibleRect.isEmpty)
+    rows[0].performClick(nil)
+    try await until("sidebar folder") { grid.numberOfItems(inSection: 0) == 1 }
+    button("All in Month").performClick(nil)
+    try await until("clear folder") { grid.numberOfItems(inSection: 0) == 1 }
+    grid.selectionIndexPaths = [IndexPath(item: 0, section: 0)]
     dismiss("Cancel")
     button("AI Search…").performClick(nil)
     dismiss("Cancel")
