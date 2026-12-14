@@ -16,7 +16,7 @@ import PhotoSignalCore
 }
 
 @discardableResult
-@MainActor private func dismiss(_ title: String, entering: String? = nil) -> Timer {
+@MainActor private func dismiss(_ title: String, entering: String? = nil, then next: String? = nil) -> Timer {
     let timer = Timer(timeInterval: 0.05, repeats: false) { _ in
         MainActor.assumeIsolated {
             guard let window = NSApp.modalWindow, let content = window.contentView else {
@@ -37,6 +37,7 @@ import PhotoSignalCore
             }
             let button = all.compactMap { $0 as? NSButton }.first { $0.title == title }!
             button.performClick(nil)
+            if let next { dismiss(next) }
         }
     }
     RunLoop.main.add(timer, forMode: .modalPanel)
@@ -168,6 +169,7 @@ import PhotoSignalCore
     FileHandle.standardError.write(Data("Highlights window visible\n".utf8))
     try await Task.sleep(for: .milliseconds(300))
     gallery.orderOut(nil)
+    try await checkHoldMenu(root: root.appendingPathComponent("review-fixture"))
     try await checkStorageBridge(root: root)
     FileHandle.standardError.write(Data("Synthetic Library UI checks passed\n".utf8))
 }
@@ -247,4 +249,54 @@ import PhotoSignalCore
         fatalError("Unexpected origin accepted")
     } catch CatalogIssue.unsafePath {}
     FileHandle.standardError.write(Data("Isolated browser archive bridge passed\n".utf8))
+}
+
+@MainActor private func checkHoldMenu(root: URL) async throws {
+    let contract = IndexContract(prompt: Data("sample".utf8), schema: Data("fixture".utf8))
+    do {
+        let ledger = try IndexLedger(base: root, month: "2000-02", contract: contract)
+        let input = IndexInput(asset: "sample", version: "1", preview: "hash", path: "unused", sample: "1")
+        let id = try ledger.reserve(input) { true }
+        try ledger.settle(id, usage: nil, classification: nil, seconds: 1)
+    }
+    let review = HoldReview(base: root)
+    let before = try review.requests()
+    precondition(before.count == 1 && !before[0].retained)
+    // Simulate a coordinator resuming while the confirmation is on screen.
+    var checks = 0
+    let resumed = HoldReviewMenu(base: root, canReview: {
+        checks += 1
+        return checks < 3
+    }, didRetain: { fatalError("Stale pause state accepted") })
+    let resumedMenu = NSMenu()
+    resumedMenu.addItem(resumed.item)
+    let stale = dismiss("Review Selected…", then: "Keep Hold")
+    resumedMenu.performActionForItem(at: 0)
+    try await until("review invalidated on resume") { resumed.item.isEnabled }
+    let unchanged = try review.requests()
+    precondition(!stale.isValid && checks == 3 && unchanged == before)
+    var decisions = 0
+    let controller = HoldReviewMenu(base: root, canReview: { true }, didRetain: { decisions += 1 })
+    defer { withExtendedLifetime(controller) {} }
+    let menu = NSMenu()
+    menu.addItem(controller.item)
+    for choice in ["Cancel", "Keep Hold"] {
+        let dialog = dismiss("Review Selected…", then: choice)
+        menu.performActionForItem(at: 0)
+        precondition(!controller.item.isEnabled && !controller.validateMenuItem(controller.item))
+        try await until("held request review") { controller.item.isEnabled }
+        precondition(!dialog.isValid)
+        let after = try review.requests()
+        if choice == "Cancel" {
+            precondition(decisions == 0 && after == before)
+        } else {
+            precondition(decisions == 1 && after.count == 1 && after[0].retained)
+            precondition(after[0].nanodollars == before[0].nanodollars)
+        }
+    }
+    let close = dismiss("Close")
+    menu.performActionForItem(at: 0)
+    try await until("retained request list") { controller.item.isEnabled }
+    precondition(!close.isValid && decisions == 1)
+    FileHandle.standardError.write(Data("Paused Indexer review menu passed\n".utf8))
 }
