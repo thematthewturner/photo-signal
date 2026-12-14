@@ -15,7 +15,8 @@ import PhotoSignalCore
     fatalError("Timed out waiting for \(label)")
 }
 
-@MainActor private func dismiss(_ title: String, entering: String? = nil) {
+@discardableResult
+@MainActor private func dismiss(_ title: String, entering: String? = nil) -> Timer {
     let timer = Timer(timeInterval: 0.05, repeats: false) { _ in
         MainActor.assumeIsolated {
             guard let window = NSApp.modalWindow, let content = window.contentView else {
@@ -39,6 +40,7 @@ import PhotoSignalCore
         }
     }
     RunLoop.main.add(timer, forMode: .modalPanel)
+    return timer
 }
 
 @MainActor func runWindowChecks(root: URL, benchmark: Bool = false) {
@@ -126,11 +128,16 @@ import PhotoSignalCore
     try await until("sidebar folder") { grid.numberOfItems(inSection: 0) == 1 }
     button("All in Month").performClick(nil)
     try await until("clear folder") { grid.numberOfItems(inSection: 0) == 1 }
+    precondition(search.stringValue.isEmpty)
+    query("blue")
+    try await until("AI search scope") { grid.numberOfItems(inSection: 0) == 1 }
     grid.selectionIndexPaths = [IndexPath(item: 0, section: 0)]
-    dismiss("Cancel")
+    let cancelSearch = dismiss("Cancel")
     button("AI Search…").performClick(nil)
-    dismiss("Cancel")
+    precondition(!cancelSearch.isValid, "Search confirmation was skipped")
+    let cancelPicks = dismiss("Cancel")
     button("Best Picks…").performClick(nil)
+    precondition(!cancelPicks.isValid, "Picks confirmation was skipped")
     FileHandle.standardError.write(Data("Cancelled search and picks\n".utf8))
     dismiss("Cancel")
     let printButton = button("Print…")
