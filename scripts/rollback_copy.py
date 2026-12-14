@@ -99,7 +99,7 @@ def reverse_copy(original, latest, destination):
             db.execute("PRAGMA user_version=0")
         for ledger in latest.glob("cloud-index/*/run.sqlite"):
             snapshot_database(ledger, stage / ledger.relative_to(latest))
-        for name in ("keeper-ratings.sqlite", "viewer-usage.sqlite"):
+        for name in ("keeper-ratings.sqlite", "viewer-usage.sqlite", "billing-guard.sqlite"):
             if (latest / name).exists():
                 snapshot_database(latest / name, stage / name)
         export_collections(latest, stage)

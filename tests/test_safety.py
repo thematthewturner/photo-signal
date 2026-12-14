@@ -62,6 +62,12 @@ class Safety(unittest.TestCase):
     def report(self):
         return json.loads((self.folder / 'progress.json').read_text())
 
+    def test_legacy_worker_cannot_bypass_native_guard(self):
+        (self.base / 'billing-guard.sqlite').touch()
+        with self.assertRaisesRegex(RuntimeError, 'Native billing history'):
+            cloud.run(self.month, 35, 1)
+        self.network.assert_not_called()
+
     def test_legacy_entry_cannot_bypass_cap(self):
         prior = self.base / 'cloud-index' / '1999-12'
         prior.mkdir(parents=True)

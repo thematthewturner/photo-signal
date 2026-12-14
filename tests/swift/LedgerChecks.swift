@@ -84,10 +84,31 @@ func checkLedger(root: URL) throws {
         precondition(ledger.totals.held >= 2 * Pricing.reservation)
         try expect(.interrupted) { _ = try ledger.reserve(new) { true } }
     }
-    var connection: OpaquePointer?
-    precondition(sqlite3_open(db.path, &connection) == SQLITE_OK)
-    precondition(sqlite3_exec(connection, "UPDATE attempts SET cost=34.99", nil, nil, nil) == SQLITE_OK)
-    sqlite3_close(connection)
+    func mutate(_ file: URL, _ sql: String) {
+        var connection: OpaquePointer?
+        precondition(sqlite3_open(file.path, &connection) == SQLITE_OK)
+        defer { sqlite3_close(connection) }
+        precondition(sqlite3_exec(connection, sql, nil, nil, nil) == SQLITE_OK)
+    }
+    func rejectRewrite(_ file: URL, _ change: String, _ restore: String) throws {
+        mutate(file, change)
+        try expect(.review) { _ = try IndexLedger(base: root, month: "2000-04", contract: contract) }
+        mutate(file, restore)
+    }
+    try rejectRewrite(db, "UPDATE attempts SET cost=0", "UPDATE attempts SET cost=0.0000034")
+    try rejectRewrite(interrupted, "UPDATE attempts SET reservation=0.000001",
+                      "UPDATE attempts SET reservation=0.0042768")
+    try rejectRewrite(interrupted, "UPDATE attempts SET status='success',cost=0",
+                      "UPDATE attempts SET status='unknown',cost=NULL")
+    let guardFile = root.appendingPathComponent("billing-guard.sqlite")
+    let moved = root.appendingPathComponent("guard-backup.sqlite")
+    try FileManager.default.moveItem(at: guardFile, to: moved)
+    do {
+        _ = try IndexLedger(base: root, month: "2000-04", contract: contract)
+        fatalError("Missing billing checkpoint accepted")
+    } catch CatalogIssue.missing {}
+    try FileManager.default.moveItem(at: moved, to: guardFile)
+    mutate(db, "INSERT INTO attempts(status,cost,reservation) VALUES('success',34.99,0)")
     do {
         let ledger = try IndexLedger(base: root, month: "2000-04", contract: contract)
         let fresh = IndexInput(asset: "last", version: "1", preview: "last", path: "unit", sample: "4")
