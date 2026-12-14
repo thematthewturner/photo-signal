@@ -24,7 +24,15 @@ import PhotoSignalCore
             let all = controls(content)
             if let entering {
                 let field = all.compactMap { $0 as? NSTextField }.first { $0.isEditable }!
-                field.stringValue = entering
+                precondition(window.makeFirstResponder(field), "Could not focus dialog field")
+                field.selectText(nil)
+                if let editor = field.currentEditor() {
+                    editor.string = entering
+                    precondition(window.makeFirstResponder(nil), "Could not commit dialog field")
+                } else {
+                    field.stringValue = entering
+                }
+                precondition(field.stringValue == entering, "Dialog text was not committed")
             }
             let button = all.compactMap { $0 as? NSButton }.first { $0.title == title }!
             button.performClick(nil)
@@ -78,6 +86,23 @@ import PhotoSignalCore
             precondition(!control.isHiddenOrHasHiddenAncestor && !control.visibleRect.isEmpty, "Control hidden")
         }
     }
+    let profile = views.compactMap { $0 as? NSButton }.first { $0.toolTip == "Library profile" }!
+    profile.performClick(nil)
+    try await until("profile") { app.windows.contains { $0.isVisible && $0.title == "Photo Signal Profile" } }
+    app.windows.first { $0.title == "Photo Signal Profile" }?.orderOut(nil)
+    dismiss("Cancel")
+    button("Filters…").performClick(nil)
+    dismiss("Apply", entering: "Missing")
+    button("Filters…").performClick(nil)
+    try await until("local filters") {
+        grid.numberOfItems(inSection: 0) == 0 && views.compactMap { $0 as? NSTextField }.contains {
+            $0.stringValue.hasPrefix("No matching photos")
+        }
+    }
+    dismiss("Reset Filters")
+    button("Filters (1)…").performClick(nil)
+    precondition(views.compactMap { $0 as? NSButton }.contains { $0.title == "Filters…" }, "Filter reset did not apply")
+    try await until("reset filters") { grid.numberOfItems(inSection: 0) == 1 }
     query("absent")
     try await until("empty search") { grid.numberOfItems(inSection: 0) == 0 }
     try await until("empty state") { views.compactMap { $0 as? NSTextField }.contains { $0.stringValue.hasPrefix("No matching photos") } }
@@ -112,10 +137,12 @@ import PhotoSignalCore
     printButton.performClick(nil)
     precondition(!printButton.isEnabled)
     try await until("print cancellation") { printButton.isEnabled }
+    precondition(grid.selectionIndexPaths == [IndexPath(item: 0, section: 0)], "Selection lost before save")
     dismiss("Save", entering: "Synthetic collection")
     button("Save Collection…").performClick(nil)
     let saved = try Library(base: root).collections()
-    precondition(saved.count == 1 && saved.first?.title == "Synthetic collection")
+    precondition(saved.count == 1, "Expected one saved collection")
+    precondition(saved.first?.title == "Synthetic collection", "Saved title changed")
     FileHandle.standardError.write(Data("Saved collection\n".utf8))
     dismiss("Open")
     button("Collections…").performClick(nil)

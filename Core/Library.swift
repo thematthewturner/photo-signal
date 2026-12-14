@@ -16,6 +16,51 @@ package struct Photo: Identifiable, Sendable, Hashable {
     let hash: String
 }
 
+package struct LibraryFilters: Sendable {
+    package enum Shape: String, CaseIterable, Sendable {
+        case any, landscape, portrait, square
+    }
+    package enum Kind: String, CaseIterable, Sendable {
+        case any, photo, screenshot, document, illustration, other, unclear
+    }
+    package var shape: Shape = .any
+    package var kind: Kind = .any
+    package var person = ""
+    package var camera = ""
+    package init() {}
+    package var count: Int {
+        [shape != .any, kind != .any, !person.isEmpty, !camera.isEmpty].filter { $0 }.count
+    }
+
+    func apply(_ conditions: inout [String], _ parameters: inout [String]) throws {
+        guard [person, camera].allSatisfy({ $0.count <= 200 && !$0.contains("\0") }) else {
+            throw CatalogIssue.invalid
+        }
+        switch shape {
+        case .landscape: conditions.append("a.width>a.height")
+        case .portrait: conditions.append("a.width<a.height")
+        case .square: conditions.append("a.width=a.height")
+        case .any: break
+        }
+        if shape != .any { conditions.append("a.width>0 AND a.height>0") }
+        if kind != .any {
+            conditions.append("json_extract(s.classification_json,'$.image_type')=?")
+            parameters.append(kind.rawValue)
+        }
+        if !person.isEmpty {
+            conditions.append("""
+                a.asset_id IN (SELECT p.asset_id FROM library.people p
+                   WHERE p.name=? COLLATE NOCASE AND p.source IN ('user_confirmed','apple_photos'))
+                """)
+            parameters.append(person)
+        }
+        if !camera.isEmpty {
+            conditions.append("a.camera_model=? COLLATE NOCASE")
+            parameters.append(camera)
+        }
+    }
+}
+
 package struct Library: Sendable {
     let base: URL
     package init(base: URL) { self.base = base }
@@ -34,7 +79,7 @@ package struct Library: Sendable {
     }
 
     /// Return only the requested window of display fields. Keep large JSON out of the UI model.
-    package func page(month: String, query: String, favorites: Bool, offset: Int = 0, ids: [String]? = nil, group: String? = nil) throws -> [Photo] {
+    package func page(month: String, query: String, favorites: Bool, offset: Int = 0, ids: [String]? = nil, group: String? = nil, filters: LibraryFilters = LibraryFilters()) throws -> [Photo] {
         guard validMonth(month), offset >= 0, query.count <= 500 else { throw CatalogIssue.invalid }
         let run = base.appendingPathComponent("cloud-index/\(month)/run.sqlite")
         let catalog = base.appendingPathComponent("catalog.sqlite")
@@ -65,6 +110,7 @@ package struct Library: Sendable {
                 conditions.append("a.asset_id IN (" + Array(repeating: "?", count: ids.count).joined(separator: ",") + ")")
                 parameters += ids
             }
+            try filters.apply(&conditions, &parameters)
             if favorites { conditions.append("a.favorite=1") }
             let tokens = query.split { !$0.isLetter && !$0.isNumber }
             if !tokens.isEmpty {

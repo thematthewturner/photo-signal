@@ -76,6 +76,30 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
     private let library: Library
     private let base: URL
     private var highlightsWindow: NSWindow?
+    private var profileWindow: NSWindow?
+
+    @objc private func showLocalProfile(_ sender: NSButton) {
+        sender.isEnabled = false
+        status.stringValue = "Reading local catalog…"
+        Task { [base] in
+            defer { sender.isEnabled = true }
+            do {
+                let profile = try await Task.detached(priority: .userInitiated) {
+                    try LibraryProfile(base: base)
+                }.value
+                let panel = profileWindow ?? NSWindow(contentRect: NSRect(x: 0, y: 0, width: 510, height: 620),
+                    styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+                panel.contentView = NSHostingView(rootView: LibraryProfileView(profile: profile))
+                panel.title = "Photo Signal Profile"
+                panel.appearance = window.appearance
+                panel.isReleasedWhenClosed = false
+                if profileWindow == nil { panel.center() }
+                profileWindow = panel
+                panel.makeKeyAndOrderFront(nil)
+                status.stringValue = "Local profile ready."
+            } catch { status.stringValue = "Could not read this catalog’s profile." }
+        }
+    }
     private let grid = PhotoGrid()
     private let layout = NSCollectionViewFlowLayout()
     private let search = NSSearchField()
@@ -96,7 +120,63 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
     private let inspectorInfo = NSTextField(labelWithString: "No selection")
     private var inspection: Task<Void, Never>?
 
+    private let filterButton = NSButton(title: "Filters…", target: nil, action: nil)
+    private var filters = LibraryFilters() {
+        didSet {
+            filterButton.title = filters.count == 0 ? "Filters…" : "Filters (\(filters.count))…"
+            filterButton.contentTintColor = filters.count == 0 ? nil : .systemTeal
+        }
+    }
+
+    @objc private func editFilters() {
+        let panel = NSAlert()
+        panel.messageText = "Filter this month"
+        panel.informativeText = "Match all selected filters. Names and camera models stay on this Mac. People matches confirmed names and imported Apple Photos labels."
+        let kind = NSPopUpButton()
+        let shape = NSPopUpButton()
+        let kinds = LibraryFilters.Kind.allCases
+        let shapes = LibraryFilters.Shape.allCases
+        kind.addItems(withTitles: kinds.map { $0.rawValue.capitalized })
+        shape.addItems(withTitles: shapes.map { $0.rawValue.capitalized })
+        kind.selectItem(at: kinds.firstIndex(of: filters.kind)!)
+        shape.selectItem(at: shapes.firstIndex(of: filters.shape)!)
+        let person = NSTextField(string: filters.person)
+        let camera = NSTextField(string: filters.camera)
+        person.placeholderString = "Exact name"
+        camera.placeholderString = "Exact camera model"
+        let fields: [(String, NSControl)] = [("Image type", kind), ("Orientation", shape),
+                                            ("Person", person), ("Camera", camera)]
+        let form = NSGridView(views: fields.map { title, field -> [NSView] in
+            field.setAccessibilityLabel(title)
+            field.widthAnchor.constraint(equalToConstant: 210).isActive = true
+            return [NSTextField(labelWithString: title), field]
+        })
+        form.rowSpacing = 10
+        form.rowAlignment = .firstBaseline
+        form.layoutSubtreeIfNeeded()
+        form.setFrameSize(form.fittingSize)
+        panel.accessoryView = form
+        panel.addButton(withTitle: "Apply")
+        panel.addButton(withTitle: "Cancel")
+        panel.addButton(withTitle: "Reset Filters")
+        let response = panel.runModal()
+        var next = LibraryFilters()
+        if response == .alertFirstButtonReturn {
+            next.kind = kinds[kind.indexOfSelectedItem]
+            next.shape = shapes[shape.indexOfSelectedItem]
+            next.person = person.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            next.camera = camera.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard next.person.count <= 200, next.camera.count <= 200 else {
+                status.stringValue = "Use up to 200 characters per filter."
+                return
+            }
+        } else if response != .alertThirdButtonReturn { return }
+        filters = next
+        reload()
+    }
+
     @objc private func showAll() {
+        filters = LibraryFilters()
         favorites.state = .off
         search.stringValue = ""
         filterGroup(NSMenuItem())
@@ -400,6 +480,13 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
                               style(ai, "sparkle.magnifyingglass", accent), style(picks, "wand.and.stars", accent)], width: 216)
         inspector.setCustomSpacing(15, after: inspectorInfo)
         bar.addArrangedSubview(search)
+        filterButton.target = self
+        filterButton.action = #selector(editFilters)
+        bar.addArrangedSubview(filterButton)
+        let profile = NSButton(image: NSImage(systemSymbolName: "chart.bar", accessibilityDescription: "Library profile")!,
+                               target: self, action: #selector(showLocalProfile(_:)))
+        profile.toolTip = "Library profile"
+        bar.addArrangedSubview(profile)
         bar.addArrangedSubview(refresh)
         footer.addArrangedSubview(zoom)
         grid.backgroundColors = [window.backgroundColor!]
@@ -514,7 +601,7 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
                 guard generation == current, question == search.stringValue else { return }
                 let preview = NSAlert()
                 preview.messageText = "Review search filters"
-                preview.informativeText = plan.terms.joined(separator: " + ") + (plan.favorites ? " · Favorites only" : " · All photos this month")
+                preview.informativeText = plan.terms.joined(separator: " + ") + (plan.favorites ? " · Favorites only" : " · Current month and local filters")
                 preview.addButton(withTitle: "Apply")
                 preview.addButton(withTitle: "Cancel")
                 guard preview.runModal() == .alertFirstButtonReturn else { return }
@@ -619,6 +706,7 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
                     queue.cancelAllOperations()
                     loading.stopAnimation(nil)
                     generation = UUID()
+                    filters = LibraryFilters()
                     groupFilter = nil
                     organize.title = "Folders & Tags"
                     month = item.month
@@ -668,12 +756,13 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         let current = generation
         let query = search.stringValue
         let onlyFavorites = favorites.state == .on
+        let activeFilters = filters
         let group = groupFilter?.id
         let start = photos.count
         loading.startAnimation(nil)
         task = Task { [library, month] in
             let work = Task.detached(priority: .userInitiated) {
-                try library.page(month: month, query: query, favorites: onlyFavorites, offset: start, group: group)
+                try library.page(month: month, query: query, favorites: onlyFavorites, offset: start, group: group, filters: activeFilters)
             }
             do {
                 let page = try await withTaskCancellationHandler(operation: { try await work.value },

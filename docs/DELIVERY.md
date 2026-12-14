@@ -116,3 +116,11 @@ On Mac14,2 running macOS 27.2.1 at 60 Hz, run release CoreChecks with `--grid-be
 | Peak RSS in MiB | 302 | 176 |
 
 Both runs inferred zero missed callback intervals. The new grid schedules refinement after 80 ms, checking generation and reuse token before displaying results. Only the refined images enter the grid cache. All 16 visible cells reached 480 px within the one-second settling period after each optimized pass. These are single-process comparisons per mode with synthetic textures. They do not measure real-photo presentation, a full cold launch or the complete first page. Both signed products, native checks, synthetic UI and 41 Python tests passed.
+
+## Local filters and native profile
+
+Use Filters beside the Library search field to combine image type, orientation, exact person and exact camera model with the current month, keywords, favorites and group. The People field only accepts matches from confirmed or Apple Photos sources. Image type uses the saved classification. Reset Filters preserves the other search controls. All in Month clears all constraints. Local fields are never appended to remote requests. AI Search still transmits the explicitly reviewed text typed into the search field.
+
+The chart button opens a local read-only profile across active photos in the whole catalog. Coverage counts recognized image types matching the stored modification revision. It does not validate preview files or prove that the index covers every asset in Apple Photos. The existing detailed legacy report remains available.
+
+The release core, UI and 41 Python checks passed locally. The previous GitHub debug run stopped on a saved collection assertion. The UI harness now explicitly commits dialog text, verifies the selection and separately checks count and title. The filter test waits for the filtered response before reset. Three successive local debug UI runs passed after these changes. Hosted results are tracked on the draft PR.
