@@ -1,6 +1,8 @@
 """Offline compatibility export. Never launch either app or enable spending."""
 from contextlib import closing
 import datetime
+import hashlib
+import struct
 import json
 from pathlib import Path
 import sqlite3
@@ -72,6 +74,50 @@ def preserve_browser_imports(source, target):
             raise ValueError("Browser archive changed")
 
 
+def guard_records(root):
+    """Reconstruct BillingGuard.Entry using Swift JSONEncoder and Double.bitPattern."""
+    def bits(value):
+        return str(int.from_bytes(struct.pack(">d", float(value)), "big"))
+
+    for ledger in root.glob("cloud-index/*/run.sqlite"):
+        with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True)) as db:
+            for aid, job, started, reservation, status, cost in db.execute(
+                "SELECT id,CAST(job_id AS TEXT),CAST(started AS TEXT),reservation,status,cost FROM attempts"
+            ):
+                values = [job, started, None if reservation is None else bits(reservation)]
+                encoded = json.dumps(values, ensure_ascii=False, separators=(",", ":")).replace("/", r"\/")
+                state = "held" if cost is None else status + "/" + bits(cost)
+                yield ledger.parent.name, aid, hashlib.sha256(encoded.encode()).hexdigest(), state
+
+
+def verify_guard(root, required=False):
+    inventory = root / "cloud-index/ledger-inventory.json"
+    guard = root / "billing-guard.sqlite"
+    if inventory.is_symlink() or guard.is_symlink():
+        raise ValueError("Unsafe billing record")
+    counts = json.loads(inventory.read_bytes()) if inventory.exists() else {}
+    if not isinstance(counts, dict):
+        raise ValueError("Invalid inventory")
+    marked = counts.pop("@billing-guard-v1", None)
+    if required or marked is not None or guard.exists():
+        if marked != 1 or not guard.is_file():
+            raise ValueError("Incomplete billing history")
+        with closing(sqlite3.connect(guard.as_uri() + "?mode=ro", uri=True)) as db:
+            if db.execute("PRAGMA user_version").fetchone() != (1,):
+                raise ValueError("Unknown billing history")
+            actual = db.execute("SELECT month,attempt,identity,state FROM history")
+            if sorted(actual) != sorted(guard_records(root)):
+                raise ValueError("Billing history mismatch")
+    if inventory.exists():
+        observed = {}
+        for ledger in root.glob("cloud-index/*/run.sqlite"):
+            with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True)) as db:
+                observed[ledger.parent.name] = db.execute("SELECT count(*) FROM attempts").fetchone()[0]
+        if counts != observed:
+            raise ValueError("Ledger inventory mismatch")
+    return guard.exists()
+
+
 def reverse_copy(original, latest, destination):
     """Produce a new, paused recovery directory from drained, disposable generations."""
     temp = Path(tempfile.gettempdir()).resolve()
@@ -85,6 +131,7 @@ def reverse_copy(original, latest, destination):
             raise ValueError("Missing history")
         if any(p.is_symlink() for p in (root / "cloud-index").iterdir()):
             raise ValueError("Unsafe history")
+    guarded = verify_guard(latest, required=verify_guard(original))
     assert_history(original, latest)
     totals = reconcile(latest)
     history = ledger_hashes(latest)
@@ -102,6 +149,10 @@ def reverse_copy(original, latest, destination):
         for name in ("keeper-ratings.sqlite", "viewer-usage.sqlite", "billing-guard.sqlite"):
             if (latest / name).exists():
                 snapshot_database(latest / name, stage / name)
+        inventory = Path("cloud-index/ledger-inventory.json")
+        if (latest / inventory).exists():
+            (stage / inventory).write_bytes((latest / inventory).read_bytes())
+        verify_guard(stage, required=guarded)
         export_collections(latest, stage)
         preserve_browser_imports(latest, stage)
         if reconcile(stage) != totals or ledger_hashes(stage) != history:

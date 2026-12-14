@@ -83,6 +83,20 @@ class RecoveryTests(unittest.TestCase):
                     INSERT INTO attempts VALUES(2,'b','success','t2',0.5,1.0);
                     INSERT INTO attempts VALUES(3,'c','unknown','t3',NULL,1.0);
                 """)
+            import hashlib
+            inventory = Path("cloud-index/ledger-inventory.json")
+            (latest / inventory).write_text('{"@billing-guard-v1":1,"2000-01":3}')
+            guard = Path("billing-guard.sqlite")
+            with closing(sqlite3.connect(latest / guard)) as db, db:
+                db.executescript("""
+                    PRAGMA user_version=1;
+                    CREATE TABLE history(month,attempt,identity,state,PRIMARY KEY(month,attempt));
+                """)
+                for aid, job, state in [(1,"a","success/4607182418800017408"),
+                                        (2,"b","success/4602678819172646912"), (3,"c","held")]:
+                    payload = f'["{job}","t{aid}","4607182418800017408"]'
+                    db.execute("INSERT INTO history VALUES(?,?,?,?)",
+                               ("2000-01", aid, hashlib.sha256(payload.encode()).hexdigest(), state))
             with closing(sqlite3.connect(latest / "catalog.sqlite")) as db:
                 db.executescript("""
                     PRAGMA user_version=1;
@@ -106,6 +120,20 @@ class RecoveryTests(unittest.TestCase):
             self.assertFalse(output.exists())
             file.write_text(file.read_text().replace("absent","a"))
             reverse_copy(original, latest, output)
+            self.assertEqual((output / inventory).read_bytes(), (latest / inventory).read_bytes())
+            self.assertTrue((output / guard).is_file())
+            for sql, undo in [("UPDATE attempts SET cost=0 WHERE id=2","UPDATE attempts SET cost=0.5 WHERE id=2"),
+                              ("DELETE FROM attempts WHERE id=3","INSERT INTO attempts VALUES(3,'c','unknown','t3',NULL,1.0)")]:
+                with closing(sqlite3.connect(latest / ledger)) as db:
+                    db.executescript(sql)
+                    with self.assertRaisesRegex(ValueError, "Billing history mismatch"):
+                        reverse_copy(original, latest, root / "unsafe")
+                    self.assertFalse((root / "unsafe").exists())
+                    db.executescript(undo)
+            (latest / guard).rename(root / "saved")
+            with self.assertRaisesRegex(ValueError, "Incomplete billing history"):
+                reverse_copy(original, latest, root / "missing")
+            (root / "saved").rename(latest / guard)
             self.assertEqual(reconcile(output)["*"], [3,1500000000,1000000000])
             self.assertEqual((output / archive.relative_to(latest)).read_bytes(), archive.read_bytes())
             self.assertEqual((output / "collections-v1/local.json").read_bytes(), file.read_bytes())
