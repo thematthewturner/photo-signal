@@ -100,3 +100,19 @@ The pre-redesign release test `CoreChecks --grid-benchmark --scroll` advanced by
 The sidebar lists folders and tags independently, including groups with identical names. Selecting one filters the current month. All in Month clears it. The inspector shows local memberships for a single selected photo. Release core and UI checks passed, including creation, inspector display and sidebar navigation at compact size.
 
 One redesigned release run on macOS 27.2.1 at 60 Hz measured 238.08 ms from Library show to first decoded cell after AppKit initialization. Warm input to first decoded cell p95 was 18.11 ms selective and 33.08 ms broad. Three passes of the same 50,000-entry repeated-JPEG scroll replay measured 440, 394 and 394 MiB resident after settling, with a 456 MiB peak throughout. Pagination waited 468 callbacks on pass one and zero thereafter. Maximum callback gap was 16 ms with zero inferred missed intervals. This is a synthetic grid measurement. Full cold launch, first complete page, realistic image decoding and actual frame presentation remain unverified.
+
+## Progressive grid previews
+
+On Mac14,2 running macOS 27.2.1 at 60 Hz, run release CoreChecks with `--grid-benchmark --textured` and again with `--scroll` added. Each fresh process creates 50,000 synthetic entries sharing 127 JPEGs averaging 288,578 bytes, alternating 768 × 512 and 512 × 768. Generation warms filesystem caches. The scroll advances 25 positions per callback. Readiness counts visible cell samples with image contents at callback time, including pagination waits. The optimized probe also verifies actual image dimensions after settling.
+
+| Measurement | Single 480 px decode | 192 px then 480 px |
+|---|---:|---:|
+| Library show to first decoded cell | 262.22 ms | 195.06 ms |
+| Selective input to first cell p95 | 31.84 ms | 19.11 ms |
+| Broad input to first cell p95 | 40.83 ms | 34.64 ms |
+| Ready cell samples by pass | 47%, 38%, 38% | 99%, 99%, 99% |
+| First pass pagination wait callbacks | 465 | 414 |
+| RSS after each pass in MiB | 264, 291, 291 | 152, 170, 134 |
+| Peak RSS in MiB | 302 | 176 |
+
+Both runs inferred zero missed callback intervals. The new grid schedules refinement after 80 ms, checking generation and reuse token before displaying results. Only the refined images enter the grid cache. All 16 visible cells reached 480 px within the one-second settling period after each optimized pass. These are single-process comparisons per mode with synthetic textures. They do not measure real-photo presentation, a full cold launch or the complete first page. Both signed products, native checks, synthetic UI and 41 Python tests passed.

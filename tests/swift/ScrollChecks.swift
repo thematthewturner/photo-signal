@@ -10,6 +10,21 @@ import QuartzCore
     var frames = 0
     var worst = 0.0
     var done = false
+    var visible = 0
+    var decoded = 0
+
+    func coverage(minimum: Int = 1) -> (Int, Int) {
+        let items = grid.visibleItems().filter { grid.visibleRect.intersects($0.view.frame) }
+        let ready = items.filter { item in
+            item.view.subviews.contains { view in
+                guard !(view is NSTextField), let contents = view.layer?.contents,
+                      CFGetTypeID(contents as AnyObject) == CGImage.typeID else { return false }
+                let image = contents as! CGImage
+                return max(image.width, image.height) >= minimum
+            }
+        }
+        return (ready.count, items.count)
+    }
 
     init(_ grid: NSCollectionView) { self.grid = grid }
 
@@ -22,6 +37,9 @@ import QuartzCore
         }
         previous = link.timestamp
         frames += 1
+        let (ready, total) = coverage()
+        decoded += ready
+        visible += total
         if cursor == 50000 {
             link.invalidate()
             done = true
@@ -56,7 +74,9 @@ import QuartzCore
             }
         }
         precondition(result == KERN_SUCCESS && grid.numberOfItems(inSection: 0) == 50000)
-        let line = "Scroll pass=\(pass) callbacks=\(probe.frames) waiting=\(probe.waiting) missed_intervals=\(probe.misses) max_gap_ms=\(Int(probe.worst * 1000)) rss_MiB=\(info.resident_size >> 20) peak_MiB=\(info.resident_size_max >> 20)\n"
+        let (ready, total) = probe.coverage(minimum: CommandLine.arguments.contains("--textured") ? 480 : 1)
+        precondition(total > 0 && ready == total && probe.visible > 0, "Incomplete settled viewport")
+        let line = "Ready_pct=\(100 * probe.decoded / probe.visible) settled=\(ready)/\(total) Scroll pass=\(pass) callbacks=\(probe.frames) waiting=\(probe.waiting) missed_intervals=\(probe.misses) max_gap_ms=\(Int(probe.worst * 1000)) rss_MiB=\(info.resident_size >> 20) peak_MiB=\(info.resident_size_max >> 20)\n"
         FileHandle.standardError.write(Data(line.utf8))
     }
 }

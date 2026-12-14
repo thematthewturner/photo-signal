@@ -710,25 +710,44 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         if let cached = cache.object(forKey: key as NSString) {
             cell.image.layer?.contents = cached.cgImage(forProposedRect: nil, context: nil, hints: nil)
         } else {
-            let token = cell.token
-            let op = BlockOperation()
-            op.addExecutionBlock { [weak op, weak cell, weak self, library, month] in
-                guard op?.isCancelled == false else { return }
-                let cg = try? library.thumbnail(photo, month: month, size: 480)
-                DispatchQueue.main.async {
-                    guard let cell, cell.token == token, let self else { return }
-                    guard let cg else { cell.badge.stringValue = "Preview unavailable"; return }
-                    self.cache.setObject(NSImage(cgImage: cg, size: .zero), forKey: key as NSString, cost: cg.bytesPerRow * cg.height)
-                    cell.image.layer?.contents = cg
-                }
-            }
-            cell.operation = op
-            queue.addOperation(op)
+            decode(photo, into: cell, key: key, draft: true)
         }
         if indexPath.item >= photos.count - 24 {
             DispatchQueue.main.async { [weak self] in self?.loadPage() }
         }
         return cell
+    }
+
+    private func decode(_ photo: Photo, into cell: PhotoCell, key: String, draft: Bool) {
+        let token = cell.token
+        let current = generation
+        let op = BlockOperation()
+        op.addExecutionBlock { [weak op, weak cell, weak self, library, month] in
+            guard op?.isCancelled == false else { return }
+            let cg = try? library.thumbnail(photo, month: month, size: draft ? 192 : 480)
+            guard op?.isCancelled == false else { return }
+            DispatchQueue.main.async {
+                guard let cell, cell.token == token, let self, self.generation == current else { return }
+                guard let cg else {
+                    cell.image.layer?.contents = nil
+                    cell.badge.stringValue = "Preview unavailable"
+                    return
+                }
+                cell.image.layer?.contents = cg
+                if draft {
+                    // Skip the larger decode for cells recycled during a fast scroll.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak cell, weak self] in
+                        guard let cell, cell.token == token, let self, self.generation == current else { return }
+                        self.decode(photo, into: cell, key: key, draft: false)
+                    }
+                } else {
+                    self.cache.setObject(NSImage(cgImage: cg, size: .zero), forKey: key as NSString,
+                                         cost: cg.bytesPerRow * cg.height)
+                }
+            }
+        }
+        cell.operation = op
+        queue.addOperation(op)
     }
 
     @objc private func openDetail() {
