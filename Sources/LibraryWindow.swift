@@ -63,7 +63,7 @@ private final class PhotoGrid: NSCollectionView {
 
 @MainActor
 package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegate, NSSearchFieldDelegate {
-    private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 760),
+    private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1320, height: 820),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
     private let library: Library
     private let base: URL
@@ -83,10 +83,114 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
     private var generation = UUID()
     private var more = false
     private var month = ""
+    private let inspectorPreview = NSImageView()
+    private let inspectorCaption = NSTextField(wrappingLabelWithString: "Select a photo to see its caption.")
+    private let inspectorInfo = NSTextField(labelWithString: "No selection")
+    private var inspection: Task<Void, Never>?
+
+    @objc private func showAll() {
+        favorites.state = .off
+        search.stringValue = ""
+        filterGroup(NSMenuItem())
+    }
+
+    package func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
+        inspectSelection()
+    }
+
+    package func collectionView(_ collectionView: NSCollectionView, didDeselectItemsAt indexPaths: Set<IndexPath>) {
+        inspectSelection()
+    }
+
+    private func inspectSelection() {
+        inspection?.cancel()
+        inspectorPreview.image = nil
+        let selection = selectedPhotos
+        guard selection.count == 1, let photo = selection.first else {
+            inspectorInfo.stringValue = selection.isEmpty ? "No selection" : "\(selection.count) selected"
+            inspectorCaption.stringValue = selection.isEmpty ? "Select a photo to see its caption." : "Use Folders & Tags to organize this selection."
+            return
+        }
+        inspectorInfo.stringValue = "\(photo.date.prefix(10))  ·  \(photo.width) × \(photo.height)"
+        inspectorCaption.stringValue = photo.caption.isEmpty ? "No caption available." : photo.caption
+        inspection = Task { [library] in
+            let image = await Task.detached { try? library.thumbnail(photo, month: photo.month, size: 480) }.value
+            guard !Task.isCancelled, let image else { return }
+            inspectorPreview.image = NSImage(cgImage: image, size: .zero)
+        }
+    }
+
+    private var groupFilter: PhotoGroup?
+    private let organize = NSButton(title: "Folders & Tags", target: nil, action: nil)
+
+    @objc private func organizePhotos() {
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector, _ group: PhotoGroup? = nil) {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = group
+        }
+        add("New Folder…", #selector(createFolder))
+        add("New Tag…", #selector(createTag))
+        if groupFilter != nil { add("Clear Filter", #selector(filterGroup(_:))) }
+        do {
+            for group in try library.groups() {
+                let title = (group.tag ? "# " : "Folder · ") + group.name
+                menu.addItem(.separator())
+                add("Show " + title + " (\(group.count) total)", #selector(filterGroup(_:)), group)
+                if !selectedPhotos.isEmpty {
+                    add("Add Selection to " + title, #selector(addGroup(_:)), group)
+                    add("Remove Selection from " + title, #selector(removeGroup(_:)), group)
+                }
+            }
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: organize.bounds.height), in: organize)
+        } catch { status.stringValue = "Could not load folders and tags." }
+    }
+
+    @objc private func filterGroup(_ sender: NSMenuItem) {
+        groupFilter = sender.representedObject as? PhotoGroup
+        organize.title = groupFilter.map { ($0.tag ? "# " : "Folder · ") + String($0.name.prefix(16)) } ?? "Folders & Tags"
+        reload()
+    }
+
+    @objc private func addGroup(_ sender: NSMenuItem) { editGroup(sender, remove: false) }
+    @objc private func removeGroup(_ sender: NSMenuItem) { editGroup(sender, remove: true) }
+
+    private func editGroup(_ sender: NSMenuItem, remove: Bool) {
+        guard let group = sender.representedObject as? PhotoGroup else { return }
+        do {
+            try library.updateGroup(group, photos: selectedPhotos, remove: remove)
+            if remove && group.id == groupFilter?.id { reload() }
+            else { status.stringValue = "Updated " + group.name }
+        } catch { status.stringValue = "Could not update " + group.name }
+    }
+
+    @objc private func createFolder() { createGroup(tag: false) }
+    @objc private func createTag() { createGroup(tag: true) }
+
+    private func createGroup(tag: Bool) {
+        let selected = selectedPhotos
+        let alert = NSAlert()
+        alert.messageText = tag ? "New Tag" : "New Folder"
+        alert.informativeText = "Includes \(selected.count) selected photos. Saved locally in Photo Signal. Originals stay in Apple Photos."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 310, height: 26))
+        field.placeholderString = tag ? "Tag name" : "Folder name"
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "Create")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        do {
+            try library.createGroup(field.stringValue, tag: tag, photos: selected)
+            status.stringValue = "Created " + field.stringValue
+        } catch { status.stringValue = "Could not save. Use a unique name of 1–100 characters." }
+    }
+
+
 
     override convenience init() { self.init(base: CatalogScan.base) }
 
-    package init(base: URL) {
+    package init(base: URL, reviewOnly: Bool = false) {
         self.base = base
         library = Library(base: base)
         super.init()
@@ -114,8 +218,11 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         zoom.setAccessibilityLabel("Thumbnail size")
         zoom.widthAnchor.constraint(equalToConstant: 96).isActive = true
         let printButton = NSButton(title: "Print…", target: self, action: #selector(reviewPrints))
-        let bar = NSStackView(views: [heading, monthPicker, favorites, printButton, NSView(), zoom, search, refresh])
-        bar.spacing = 14
+        organize.target = self
+        organize.action = #selector(organizePhotos)
+        organize.setAccessibilityLabel("Folders and tags")
+        let bar = NSStackView()
+        bar.spacing = 8
         loading.style = .spinning
         loading.controlSize = .small
         loading.isDisplayedWhenStopped = false
@@ -128,7 +235,14 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         let album = NSButton(title: "Create Album…", target: self, action: #selector(createAlbum))
         let ai = NSButton(title: "AI Search…", target: self, action: #selector(interpretSearch))
         let picks = NSButton(title: "Best Picks…", target: self, action: #selector(chooseBest))
-        let footer = NSStackView(views: [loading, status, NSView(), ai, picks, save, browse, album])
+        let footer = NSStackView(views: [loading, status, NSView()])
+        if reviewOnly {
+            window.title = "Photo Signal · Private Library"
+            for button in [heading, printButton, ai, picks, album] {
+                button.isEnabled = false
+                button.toolTip = "Unavailable in the private preview"
+            }
+        }
         grid.collectionViewLayout = layout
         layout.itemSize = NSSize(width: 186, height: 186)
         layout.minimumInteritemSpacing = 5
@@ -148,17 +262,97 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         scroll.hasVerticalScroller = true
         scroll.documentView = grid
         let root = window.contentView!
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.titlebarAppearsTransparent = true
+        window.backgroundColor = NSColor(srgbRed: 0.085, green: 0.09, blue: 0.106, alpha: 1)
+        let surface = NSColor(srgbRed: 0.126, green: 0.132, blue: 0.155, alpha: 1)
+        let accent = NSColor(srgbRed: 0.60, green: 0.81, blue: 1, alpha: 1)
+        func label(_ title: String, _ size: CGFloat, _ color: NSColor) -> NSTextField {
+            let text = NSTextField(labelWithString: title)
+            text.font = .systemFont(ofSize: size, weight: .semibold)
+            text.textColor = color
+            return text
+        }
+        func style(_ button: NSButton, _ icon: String, _ tint: NSColor = .labelColor) -> NSButton {
+            button.isBordered = false
+            button.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
+            button.imagePosition = .imageLeading
+            button.contentTintColor = tint
+            button.font = .systemFont(ofSize: 13, weight: .medium)
+            button.alignment = .left
+            button.heightAnchor.constraint(equalToConstant: 25).isActive = true
+            return button
+        }
+        func rail(_ views: [NSView], width: CGFloat) -> NSStackView {
+            let stack = NSStackView(views: views)
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 7
+            stack.edgeInsets = NSEdgeInsets(top: 18, left: 16, bottom: 14, right: 16)
+            stack.wantsLayer = true
+            stack.layer?.backgroundColor = surface.cgColor
+            stack.widthAnchor.constraint(equalToConstant: width).isActive = true
+            return stack
+        }
+        let newFolder = NSButton(title: "New Folder…", target: self, action: #selector(createFolder))
+        let newTag = NSButton(title: "New Tag…", target: self, action: #selector(createTag))
+        let all = NSButton(title: "All in Month", target: self, action: #selector(showAll))
+        let sidebar = rail([
+            label("Photo Signal", 20, .white), label("L I B R A R Y", 10, accent),
+            monthPicker, style(all, "square.grid.2x2"), favorites,
+            style(heading, "sparkles.rectangle.stack"), style(browse, "rectangle.stack"),
+            label("O R G A N I Z E", 10, accent),
+            style(newFolder, "folder.badge.plus"), style(newTag, "tag"),
+            style(organize, "line.3.horizontal.decrease.circle", accent),
+            style(save, "plus.square.on.square"), NSView(), style(album, "photo.on.rectangle"),
+            style(printButton, "printer")
+        ], width: 182)
+        for button in [organize, save, browse, album] {
+            button.widthAnchor.constraint(lessThanOrEqualToConstant: 150).isActive = true
+        }
+        sidebar.setCustomSpacing(22, after: sidebar.arrangedSubviews[0])
+        sidebar.setCustomSpacing(17, after: browse)
+        inspectorPreview.imageScaling = .scaleProportionallyUpOrDown
+        inspectorPreview.wantsLayer = true
+        inspectorPreview.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.3).cgColor
+        inspectorPreview.layer?.cornerRadius = 6
+        inspectorPreview.layer?.masksToBounds = true
+        inspectorPreview.widthAnchor.constraint(equalToConstant: 184).isActive = true
+        inspectorPreview.heightAnchor.constraint(equalToConstant: 152).isActive = true
+        inspectorCaption.font = .systemFont(ofSize: 13)
+        inspectorCaption.textColor = .secondaryLabelColor
+        inspectorCaption.maximumNumberOfLines = 7
+        inspectorCaption.widthAnchor.constraint(equalToConstant: 184).isActive = true
+        inspectorInfo.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        inspectorInfo.textColor = .secondaryLabelColor
+        let inspector = rail([label("Inspector", 16, .white), inspectorPreview, inspectorInfo,
+                              label("✦  AI CAPTION", 11, accent), inspectorCaption, NSView(),
+                              style(ai, "sparkle.magnifyingglass", accent), style(picks, "wand.and.stars", accent)], width: 216)
+        inspector.setCustomSpacing(15, after: inspectorInfo)
+        bar.addArrangedSubview(search)
+        bar.addArrangedSubview(refresh)
+        footer.addArrangedSubview(zoom)
+        grid.backgroundColors = [window.backgroundColor!]
+        scroll.drawsBackground = false
+        for item in [sidebar, inspector] {
+            item.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(item)
+            item.topAnchor.constraint(equalTo: root.topAnchor).isActive = true
+            item.bottomAnchor.constraint(equalTo: root.bottomAnchor).isActive = true
+        }
+        sidebar.leadingAnchor.constraint(equalTo: root.leadingAnchor).isActive = true
+        inspector.trailingAnchor.constraint(equalTo: root.trailingAnchor).isActive = true
         for item in [bar, scroll, footer] {
             item.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(item)
         }
         NSLayoutConstraint.activate([
             bar.topAnchor.constraint(equalTo: root.topAnchor, constant: 18),
-            bar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            bar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            bar.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: 20),
+            bar.trailingAnchor.constraint(equalTo: inspector.leadingAnchor, constant: -20),
             scroll.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 10),
-            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            scroll.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: inspector.leadingAnchor),
             scroll.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -6),
             footer.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
             footer.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
@@ -354,6 +548,8 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
                     queue.cancelAllOperations()
                     loading.stopAnimation(nil)
                     generation = UUID()
+                    groupFilter = nil
+                    organize.title = "Folders & Tags"
                     month = item.month
                     monthPicker.selectItem(withTitle: month)
                     search.stringValue = ""
@@ -362,6 +558,7 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
                     grid.deselectAll(nil)
                     reasons = item.reasons(for: found)
                     photos = found
+                    inspectSelection()
                     grid.reloadData()
                     grid.enclosingScrollView?.contentView.scroll(to: .zero)
                     status.stringValue = "\(item.title) · \(found.count) of \(item.count) available · Refresh to exit"
@@ -387,6 +584,7 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         more = !month.isEmpty
         reasons.removeAll()
         photos = []
+        inspectSelection()
         grid.reloadData()
         grid.enclosingScrollView?.contentView.scroll(to: .zero)
         loading.stopAnimation(nil)
@@ -399,11 +597,12 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         let current = generation
         let query = search.stringValue
         let onlyFavorites = favorites.state == .on
+        let group = groupFilter?.id
         let start = photos.count
         loading.startAnimation(nil)
         task = Task { [library, month] in
             let work = Task.detached(priority: .userInitiated) {
-                try library.page(month: month, query: query, favorites: onlyFavorites, offset: start)
+                try library.page(month: month, query: query, favorites: onlyFavorites, offset: start, group: group)
             }
             do {
                 let page = try await withTaskCancellationHandler(operation: { try await work.value },

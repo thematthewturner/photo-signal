@@ -273,6 +273,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @MainActor package func launchViewer() {
     signal(SIGPIPE, SIG_IGN)
     umask(0o077)
+    if CommandLine.arguments.contains("--private-library") {
+        let base = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/PhotoSignalLocal/Library")
+        guard base.resolvingSymlinksInPath().path == base.path,
+              FileManager.default.fileExists(atPath: base.appendingPathComponent("catalog.sqlite").path)
+        else { exit(2) }
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let menu = NSMenu(), root = NSMenuItem(), actions = NSMenu()
+        actions.addItem(withTitle: "Quit Photo Signal", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        root.submenu = actions
+        menu.addItem(root)
+        app.mainMenu = menu
+        let library = LibraryWindow(base: base, reviewOnly: true)
+        library.show()
+        app.activate(ignoringOtherApps: true)
+        withExtendedLifetime(library) { app.run() }
+        return
+    }
     if CommandLine.arguments.contains("--ocr-worker") {
         OCRWorker.serve()
         exit(0)

@@ -73,7 +73,7 @@ import PhotoSignalCore
         window.appearance = NSAppearance(named: appearance)
         window.setContentSize(NSSize(width: 820, height: 540))
         window.contentView?.layoutSubtreeIfNeeded()
-        for title in ["Best Picks…", "AI Search…", "Save Collection…", "Collections…", "Create Album…"] {
+        for title in ["New Folder…", "New Tag…", "Folders & Tags", "Best Picks…", "AI Search…", "Save Collection…", "Collections…", "Create Album…"] {
             let control = button(title)
             precondition(!control.isHiddenOrHasHiddenAncestor && !control.visibleRect.isEmpty, "Control hidden")
         }
@@ -84,6 +84,14 @@ import PhotoSignalCore
     query("blue")
     try await until("search") { grid.numberOfItems(inSection: 0) == 1 }
     grid.selectionIndexPaths = [IndexPath(item: 0, section: 0)]
+    controller.collectionView(grid, didSelectItemsAt: grid.selectionIndexPaths)
+    precondition(views.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "blue" && !($0 is NSSearchField) })
+    for title in ["New Folder…", "New Tag…"] {
+        dismiss("Create", entering: "Weekend")
+        button(title).performClick(nil)
+    }
+    let groups = try Library(base: root).groups()
+    precondition(groups.count == 2 && groups.allSatisfy { $0.count == 1 })
     dismiss("Cancel")
     button("AI Search…").performClick(nil)
     dismiss("Cancel")
@@ -148,6 +156,10 @@ import PhotoSignalCore
         }
     }
     try await decoded()
+    if CommandLine.arguments.contains("--scroll") {
+        try await measureScroll(grid, window: window)
+        return
+    }
     let first = elapsed(start)
     var broad = [Double](), selective = [Double]()
     for i in 0..<21 {

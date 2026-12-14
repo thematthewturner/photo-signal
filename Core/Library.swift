@@ -34,7 +34,7 @@ package struct Library: Sendable {
     }
 
     /// Return only the requested window of display fields. Keep large JSON out of the UI model.
-    package func page(month: String, query: String, favorites: Bool, offset: Int = 0, ids: [String]? = nil) throws -> [Photo] {
+    package func page(month: String, query: String, favorites: Bool, offset: Int = 0, ids: [String]? = nil, group: String? = nil) throws -> [Photo] {
         guard validMonth(month), offset >= 0, query.count <= 500 else { throw CatalogIssue.invalid }
         let run = base.appendingPathComponent("cloud-index/\(month)/run.sqlite")
         let catalog = base.appendingPathComponent("catalog.sqlite")
@@ -52,6 +52,14 @@ package struct Library: Sendable {
                               "j.source_modified_at IS a.modified_at", "s.source_modified_at IS a.modified_at",
                               "s.input_sha256=coalesce(j.analysis_input_sha256,j.input_sha256)"]
             var parameters = [String]()
+            if let group {
+                guard try organization.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false,
+                      let resolved = realpath(organization.path, nil) else { throw CatalogIssue.missing }
+                defer { free(resolved) }
+                try reader.rows("ATTACH DATABASE ? AS organizer", parameters: [String(cString: resolved)]) { _ in }
+                conditions.append("a.asset_id IN (SELECT asset_id FROM organizer.members WHERE group_id=?)")
+                parameters.append(group)
+            }
             if let ids {
                 guard !ids.isEmpty, ids.count <= 200 else { throw CatalogIssue.invalid }
                 conditions.append("a.asset_id IN (" + Array(repeating: "?", count: ids.count).joined(separator: ",") + ")")

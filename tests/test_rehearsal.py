@@ -116,7 +116,7 @@ class RecoveryTests(unittest.TestCase):
                     INSERT INTO assets VALUES('a');
                     CREATE TABLE collection_items(collection_id,asset_id REFERENCES assets(asset_id));
                 """)
-            for name in ("keeper-ratings.sqlite","viewer-usage.sqlite"):
+            for name in ("keeper-ratings.sqlite","viewer-usage.sqlite","organization.sqlite"):
                 with closing(sqlite3.connect(latest / name)) as db:
                     db.executescript("CREATE TABLE example(x); INSERT INTO example VALUES(1)")
             archive = latest / "browser-imports-v1/fixture.json"
@@ -152,7 +152,7 @@ class RecoveryTests(unittest.TestCase):
             with closing(sqlite3.connect(output / "catalog.sqlite")) as db:
                 self.assertEqual(db.execute("PRAGMA user_version").fetchone(),(0,))
                 self.assertEqual(db.execute("SELECT asset_id FROM collection_items").fetchall(),[("a",)])
-            for name in ("keeper-ratings.sqlite","viewer-usage.sqlite"):
+            for name in ("keeper-ratings.sqlite","viewer-usage.sqlite","organization.sqlite"):
                 with closing(sqlite3.connect(output / name)) as db:
                     self.assertEqual(db.execute("SELECT * FROM example").fetchall(),[(1,)])
             with closing(sqlite3.connect(latest / ledger)) as db:

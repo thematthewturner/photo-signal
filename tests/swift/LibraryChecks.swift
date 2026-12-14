@@ -49,6 +49,19 @@ func checkLibrary(root: URL, preserve: Bool = false) throws {
     precondition(invalid.isEmpty)
     _ = try library.thumbnail(results[0], month: month, size: 128)
     if preserve { return }
+    try library.createGroup("Travel", tag: false, photos: all)
+    try library.createGroup("Travel", tag: true, photos: [])
+    let groups = try Library(base: root).groups()
+    precondition(groups.count == 2 && !groups[0].tag && groups[1].tag && groups[0].count == 1)
+    try library.updateGroup(groups[1], photos: all + all, remove: false)
+    try library.updateGroup(groups[0], photos: all, remove: true)
+    let filteredFolder = try library.page(month: month, query: "", favorites: false, group: groups[0].id)
+    let tagged = try library.page(month: month, query: "blue", favorites: true, group: groups[1].id)
+    precondition(filteredFolder.isEmpty && tagged == all)
+    do {
+        try library.createGroup(" travel ", tag: true, photos: all)
+        fatalError("Duplicate tag")
+    } catch CatalogIssue.invalid {}
     try Data("corrupt".utf8).write(to: preview)
     do {
         _ = try library.thumbnail(results[0], month: month, size: 128)
