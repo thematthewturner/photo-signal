@@ -70,11 +70,22 @@ func checkLedger(root: URL) throws {
         precondition(ledger.interrupted && ledger.totals.held >= Pricing.reservation)
         try expect(.interrupted) { _ = try ledger.reserve(sample) { true } }
     }
+    let review = HoldReview(base: root)
+    let pending = try review.requests()
+    precondition(pending.count == 1 && !pending[0].retained && pending[0].nanodollars >= Pricing.reservation)
+    try expect(.consent) { try review.retain(pending[0], confirmed: false) }
+    try review.retain(pending[0], confirmed: true)
+    try expect(.review) { try review.retain(pending[0], confirmed: true) }
+    let kept = try HoldReview(base: root).requests()
+    precondition(kept.count == 1 && kept[0].retained && kept[0].nanodollars == pending[0].nanodollars)
+    try expect(.consent) { _ = try HoldReview(base: recovery).requests() }
     let interrupted = root.appendingPathComponent("cloud-index/2000-02/run.sqlite")
     let state = try inspectLedger(interrupted, sql: "SELECT status FROM attempts WHERE cost IS NULL")
     precondition(state == "unknown")
     do {
         let ledger = try IndexLedger(base: root, month: "2000-03", contract: contract)
+        try expect(.busy) { _ = try review.requests() }
+        precondition(ledger.totals.held == pending[0].nanodollars)
         let other = IndexInput(asset: "sample", version: "1", preview: "changed", path: "unit", sample: "2")
         try expect(.review) { _ = try ledger.reserve(other) { true } }
         try expect(.review) { _ = try ledger.reserve(sample) { true } }

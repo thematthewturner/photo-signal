@@ -124,3 +124,9 @@ Use Filters beside the Library search field to combine image type, orientation, 
 The chart button opens a local read-only profile across active photos in the whole catalog. Coverage counts recognized image types matching the stored modification revision. It does not validate preview files or prove that the index covers every asset in Apple Photos. The existing detailed legacy report remains available.
 
 The release core, UI and 41 Python checks passed locally. The previous GitHub debug run stopped on a saved collection assertion. The UI harness now explicitly commits dialog text, verifies the selection and separately checks count and title. The filter test waits for the filtered response before reset. Three successive local debug UI runs passed after these changes. Hosted results are tracked on the draft PR.
+
+## Held request review
+
+Pause the Indexer, allow active work to drain, then choose Review held requests. The menu lists unresolved reservations by ledger and attempt number, including retained decisions. Review Selected and Keep Hold record an explicit decision to retain the full reservation indefinitely. Close or Cancel leaves the review unchanged. This action never releases funds, retries, changes consent or changes the job status. Provider reconciliation and paid retry are unavailable in this flow.
+
+The review uses the global worker lock while reading and rechecks the identity, amount and pending decision before committing to a separate hold-review.sqlite. Recovery snapshots that database. The native crash test exercises cancellation, explicit retention, stale decision rejection, persisted hold amount, worker contention, recovery refusal and continued quarantine. Local release core and Library UI tests, 41 Python tests and both product signatures passed. The menu itself has not been exercised against a running Indexer.

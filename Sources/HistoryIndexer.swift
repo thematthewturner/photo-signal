@@ -54,7 +54,7 @@ final class HistoryIndexer: NSObject {
         let menu = NSMenu()
         for entry in [title,counts,usage,message] { menu.addItem(entry) }
         menu.addItem(.separator())
-        for (label, action) in [("Resume history",#selector(resumeHistory)),("Watch latest photos",#selector(watchLatest)),("Backfill history…",#selector(backfillHistory)),("Pause after current work",#selector(pause)),("Show indexing status",#selector(showStatus)),("Open Photo Signal",#selector(showViewer)),("Open checkpoint files",#selector(openFiles)),("Quit Indexer",#selector(quit))] {
+        for (label, action) in [("Resume history",#selector(resumeHistory)),("Watch latest photos",#selector(watchLatest)),("Backfill history…",#selector(backfillHistory)),("Pause after current work",#selector(pause)),("Show indexing status",#selector(showStatus)),("Review held requests…",#selector(reviewHolds)),("Open Photo Signal",#selector(showViewer)),("Open checkpoint files",#selector(openFiles)),("Quit Indexer",#selector(quit))] {
             let entry=NSMenuItem(title:label,action:action,keyEquivalent:"");entry.target=self;menu.addItem(entry)
         }
         menu.insertItem(login.menuItem, at: max(0, menu.numberOfItems - 1))
@@ -170,6 +170,54 @@ final class HistoryIndexer: NSObject {
         state["phase"]=busy ? "pausing" : "paused";state["message"]=busy ? "Finishing current preview and active request; no new batch will start." : "Paused. No new photos or API requests will start.";save();refresh()
     }
     @objc private func quit(){NSApp.terminate(nil)}
+    @MainActor @objc private func reviewHolds(_ item: NSMenuItem) {
+        NSApp.activate(ignoringOtherApps: true)
+        guard !busy, mode == "paused" else {
+            let alert = NSAlert()
+            alert.messageText = "Pause indexing and wait for the active request to finish before review."
+            alert.runModal()
+            return
+        }
+        item.isEnabled = false
+        let review = HoldReview(base: base)
+        Task {
+            defer { item.isEnabled = true }
+            do {
+                let requests = try await Task.detached { try review.requests() }.value
+                guard !busy, mode == "paused" else { return }
+                let panel = NSAlert()
+                let pending = requests.filter { !$0.retained }
+                panel.messageText = "\(pending.count) awaiting review · \(requests.count) held"
+                panel.informativeText = "A missing response may still have been billed. Keeping a hold counts it against the $35 cap indefinitely and leaves the photo blocked from automatic retry."
+                let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 380, height: 28))
+                for request in pending + requests.filter({ $0.retained }) {
+                    let amount = String(format: "$%.9f", Double(request.nanodollars) / 1e9)
+                    let state = request.retained ? "Kept" : "Unreviewed"
+                    picker.addItem(withTitle: "\(request.month) · #\(request.number) · \(amount) · \(state)")
+                }
+                if !requests.isEmpty { panel.accessoryView = picker }
+                panel.addButton(withTitle: "Close")
+                if !pending.isEmpty { panel.addButton(withTitle: "Review Selected…") }
+                guard panel.runModal() == .alertSecondButtonReturn,
+                      pending.indices.contains(picker.indexOfSelectedItem) else { return }
+                let selected = pending[picker.indexOfSelectedItem]
+                let confirm = NSAlert()
+                confirm.messageText = "Keep hold for \(selected.month) request #\(selected.number)?"
+                confirm.informativeText = "Mark this request reviewed. The reservation stays in place. No request will be sent."
+                confirm.addButton(withTitle: "Cancel")
+                confirm.addButton(withTitle: "Keep Hold")
+                guard confirm.runModal() == .alertSecondButtonReturn, !busy, mode == "paused" else { return }
+                try await Task.detached { try review.retain(selected, confirmed: true) }.value
+                state["message"] = "Hold retained. No retry or budget change."
+                refresh()
+            } catch {
+                let alert = NSAlert()
+                alert.messageText = "Could not verify the held requests. Check the ledgers and try again while paused."
+                alert.runModal()
+            }
+        }
+    }
+
     @objc private func showViewer(){NSApp.activate(ignoringOtherApps:true);openViewer?()}
     @objc private func openFiles(){NSWorkspace.shared.open(folder)}
     @objc func showStatus(){
