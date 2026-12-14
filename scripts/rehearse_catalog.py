@@ -127,8 +127,8 @@ def ledger_hashes(root):
 
 
 def rehearse(source, checks, history=False):
-    def run(flag):
-        process = subprocess.run([checks, flag, target], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    def run(flag, root):
+        process = subprocess.run([checks, flag, root], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         if process.returncode:
             kinds = (b"CatalogIssue.invalid", b"CatalogIssue.unsafePath", b"CatalogIssue.unreadable",
                      b"CatalogIssue.missing", b"Operation not permitted", b"IndexIssue.incompatible")
@@ -136,12 +136,15 @@ def rehearse(source, checks, history=False):
             print("Offline check failed", flag, reason, process.returncode)
             raise ValueError("Native verification failed")
     with tempfile.TemporaryDirectory() as work:
-        target = Path(work)
+        target = Path(work) / "working"
         snapshot_database(source / "catalog.sqlite", target / "catalog.sqlite")
         if history:
             ledgers = source / "cloud-index"
             if ledgers.is_symlink() or not ledgers.is_dir():
                 raise ValueError("Missing ledger root")
+            for record in (ledgers / "ledger-inventory.json", source / "billing-guard.sqlite"):
+                if record.is_symlink() or record.exists():
+                    raise ValueError("Expected pre-native billing backup")
             for folder in ledgers.iterdir():
                 if folder.is_symlink():
                     raise ValueError("Unsafe ledger root")
@@ -151,18 +154,37 @@ def rehearse(source, checks, history=False):
             if len(expected) < 2:
                 raise ValueError("No history found")
             (target / "expected.json").write_text(json.dumps(expected))
-            run("--verify-history")
+            run("--verify-history", target)
             hashes = ledger_hashes(target)
+            baseline = Path(work) / "before"
+            shutil.copytree(target / "cloud-index", baseline / "cloud-index")
+
         before = inventory(target)
         for _ in range(2):
-            run("--rehearse-copy")
+            run("--rehearse-copy", target)
             after = inventory(target)
             if any(after.get(key) != value for key, value in before.items()):
                 raise ValueError("Existing data changed")
             if history:
-                run("--verify-history")
+                run("--verify-history", target)
                 if reconcile(target) != expected or ledger_hashes(target) != hashes:
                     raise ValueError("Monthly ledger changed")
+
+        if history:
+            if __package__:
+                from .rollback_copy import reverse_copy
+            else:
+                from rollback_copy import reverse_copy
+            recovery = Path(work) / "recovery"
+            reverse_copy(baseline, target, recovery)
+            if inventory(recovery) != before or ledger_hashes(recovery) != hashes:
+                raise ValueError("Recovery differs from baseline")
+            if not (recovery / "READ_ONLY_RECOVERY").is_file() or json.loads(
+                (recovery / "history/settings.json").read_bytes()
+            ) != {"mode": "paused", "backfill": False}:
+                raise ValueError("Unsafe recovery settings")
+            (recovery / "expected.json").write_text(json.dumps(expected))
+            run("--verify-history", recovery)
 
 
 if __name__ == '__main__':
@@ -177,7 +199,7 @@ if __name__ == '__main__':
             if source.resolve(strict=True) != source:
                 raise ValueError("Unexpected backup path")
             rehearse(source, args.checks.resolve(strict=True), history=True)
-            print("Two private cycles passed with monthly ledger hashes and independent spending reconciliation.")
+            print("Two private cycles and paused recovery passed with catalog, ledger and spending checks.")
             raise SystemExit(0)
         keep = (Path.home() / 'Documents/PhotoSignal-Keep').resolve(strict=True)
         backups = [file.parent for file in keep.rglob('catalog.sqlite')

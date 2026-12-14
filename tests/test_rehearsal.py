@@ -45,6 +45,17 @@ class RehearsalTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             reconcile(self.root)
 
+    def test_legacy_rehearsal_rejects_native_billing_files(self):
+        from scripts.rehearse_catalog import rehearse
+        snapshot_database(self.source, self.root / "catalog.sqlite")
+        self.dest.parent.mkdir(parents=True)
+        for name in ("cloud-index/ledger-inventory.json", "billing-guard.sqlite"):
+            marker = self.root / name
+            marker.touch()
+            with self.assertRaisesRegex(ValueError, "pre-native billing"):
+                rehearse(self.root, self.root / "unused", history=True)
+            marker.unlink()
+
     def test_unsafe_sidecar(self):
         Path(str(self.source) + "-journal").symlink_to(self.root / "absent")
         with self.assertRaises(ValueError):

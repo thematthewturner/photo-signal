@@ -74,3 +74,9 @@ The native tests use an ephemeral WebKit store and synthetic catalog. They verif
 ## Recovery billing checks
 
 The offline reverse exporter preserves the monthly inventory alongside the native billing guard. On drained copies it checks exact monthly counts and reconstructs the identity and state of each guarded attempt before export and again on the staged output. A mismatch requires manual reconciliation. The synthetic rehearsal rejects a missing guard, a reduced post-upgrade charge and a deleted unknown hold before publishing recovery files. The 37 local Python tests passed. This check cannot detect a coordinated rollback of every record to the same older generation without an independent newer baseline. Keep both generations and leave recovery paused.
+
+## Private legacy recovery rehearsal
+
+The private backup passed two catalog upgrade and downgrade cycles followed by offline reverse export into a fresh recovery directory. The recovered catalog matched the baseline table digests, and all 229 monthly ledger dumps matched. Native inspection agreed with the independent Python totals for attempts, settled spending and holds on recovery. The script checked the read-only marker and paused settings with backfill disabled. Temporary generations were discarded.
+
+This run used a pre-native backup without an inventory or billing guard. The legacy rehearsal now rejects either file to prevent incomplete staging. The local suite passed 38 tests. Post-upgrade changes and native guard failures have synthetic coverage only. The private run did not restore apps, login items or external viewer state.

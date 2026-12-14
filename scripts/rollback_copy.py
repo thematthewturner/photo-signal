@@ -8,7 +8,10 @@ from pathlib import Path
 import sqlite3
 import tempfile
 
-from scripts.rehearse_catalog import snapshot_database, reconcile, ledger_hashes
+if __package__:
+    from .rehearse_catalog import snapshot_database, reconcile, ledger_hashes
+else:
+    from rehearse_catalog import snapshot_database, reconcile, ledger_hashes
 
 
 def assert_history(original, latest):
