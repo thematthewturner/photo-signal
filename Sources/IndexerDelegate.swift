@@ -9,9 +9,11 @@ final class IndexerDelegate: NSObject, NSApplicationDelegate {
             NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
         }
         coordinator.install()
-        if !CommandLine.arguments.contains("--background") { coordinator.showStatus() }
+        if !CommandLine.arguments.contains("--background") {
+            DispatchQueue.main.async { self.coordinator.showPopover() }
+        }
     }
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { coordinator.showStatus(); return true }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { coordinator.showPopover(); return true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         coordinator.prepareToQuit {
             DispatchQueue.main.async { NSApp.reply(toApplicationShouldTerminate: true) }
@@ -36,6 +38,36 @@ final class IndexerDelegate: NSObject, NSApplicationDelegate {
         dispatchMain()
     }
     let app = NSApplication.shared
+    if CommandLine.arguments.contains("--preview-dashboard") {
+        app.setActivationPolicy(.accessory)
+        let display = IndexerDisplay()
+        display.snapshot = IndexerSnapshot(phase: "Paused", month: "April 2025", scope: "Recent photos",
+            message: "Paused. No photos are being sent. This preview uses sample data.",
+            saved: 846, waiting: 82, unavailable: 9, uncertain: 3, failed: 0, total: 940,
+            months: 18, gaps: 2, requests: 24, spent: 14.68, held: 0.13,
+            details: "Offline preview. No Photos access, scheduling or network requests.")
+        let preview = dashboardWindow(display: display, preview: true) { _ in }
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.title = "Demo"
+        item.button?.image = NSImage(systemSymbolName: "photo.stack", accessibilityDescription: "Photo Signal preview")
+        item.button?.imagePosition = .imageLeading
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Quit Preview", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q").target = app
+        let panel = IndexerPopover(item: item, menu: menu, display: display, preview: true) { _ in
+            preview.makeKeyAndOrderFront(nil)
+            app.activate(ignoringOtherApps: true)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { panel.show() }
+        if CommandLine.arguments.contains("--verify-popover") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                guard panel.verifyPreview() else { exit(3) }
+                print("Offline menu bar popover rendered")
+                exit(0)
+            }
+        }
+        withExtendedLifetime(panel) { app.run() }
+        return
+    }
     let delegate = IndexerDelegate()
     app.delegate = delegate
     withExtendedLifetime(delegate) { app.run() }

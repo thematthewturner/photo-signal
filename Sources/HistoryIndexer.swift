@@ -32,9 +32,8 @@ final class HistoryIndexer: NSObject {
     private let usage = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let message = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private var detailWindow: NSWindow?
-    private let text = NSTextView()
-    private let statusLine = NSTextField(wrappingLabelWithString: "")
-    private let progressBar = NSProgressIndicator()
+    private let dashboard = IndexerDisplay()
+    private var statusPopover: IndexerPopover?
     var openViewer: (() -> Void)?
     @MainActor private lazy var login = IndexerLogin()
     @MainActor private lazy var holds = HoldReviewMenu(base: base, canReview: { [weak self] in
@@ -66,7 +65,9 @@ final class HistoryIndexer: NSObject {
         }
         menu.insertItem(holds.item, at: max(0, menu.numberOfItems - 1))
         menu.insertItem(login.menuItem, at: max(0, menu.numberOfItems - 1))
-        item.menu = menu
+        statusPopover = IndexerPopover(item: item, menu: menu, display: dashboard) { [weak self] action in
+            self?.performDashboardAction(action)
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(syncLogin),
                                                name: NSApplication.didBecomeActiveNotification, object: nil)
         timer=Timer.scheduledTimer(withTimeInterval:5,repeats:true) { [weak self] _ in self?.tick() }
@@ -180,16 +181,36 @@ final class HistoryIndexer: NSObject {
     @objc private func quit(){NSApp.terminate(nil)}
     @objc private func showViewer(){NSApp.activate(ignoringOtherApps:true);openViewer?()}
     @objc private func openFiles(){NSWorkspace.shared.open(folder)}
-    @objc func showStatus(){
-        if detailWindow == nil {let w=NSWindow(contentRect:NSRect(x:0,y:0,width:840,height:620),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false);w.title="Photo Signal Indexer";w.isReleasedWhenClosed=false
-            let heading = NSTextField(labelWithString: "Photo Signal Indexer")
-            heading.font = .systemFont(ofSize: 26, weight: .semibold); heading.frame = NSRect(x: 24, y: 568, width: 792, height: 36); heading.autoresizingMask = [.minYMargin]; w.contentView?.addSubview(heading)
-            statusLine.frame = NSRect(x: 24, y: 496, width: 792, height: 64); statusLine.font = .systemFont(ofSize: 14); statusLine.autoresizingMask = [.width, .minYMargin]; w.contentView?.addSubview(statusLine)
-            progressBar.frame = NSRect(x: 24, y: 474, width: 792, height: 10); progressBar.isIndeterminate = false; progressBar.maxValue = 1; progressBar.autoresizingMask = [.width, .minYMargin]; w.contentView?.addSubview(progressBar)
-            let scroll=NSScrollView(frame:NSRect(x:16,y:48,width:808,height:408));scroll.autoresizingMask=[.width,.height];scroll.hasVerticalScroller=true;text.isEditable=false;text.isSelectable=true;text.font = .monospacedSystemFont(ofSize:11,weight:.regular);scroll.documentView=text;w.contentView?.addSubview(scroll)
-            for (i,control) in [("Resume history",#selector(resumeHistory)),("Watch latest",#selector(watchLatest)),("Backfill history…",#selector(backfillHistory)),("Pause",#selector(pause))].enumerated(){let button=NSButton(title:control.0,target:self,action:control.1);button.frame=NSRect(x:16+i*180,y:8,width:165,height:32);w.contentView?.addSubview(button)}
-            w.center();detailWindow=w}
-        refresh();detailWindow?.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
+    @MainActor private func performDashboardAction(_ action: IndexerAction) {
+        switch action {
+        case .details: self.showStatus()
+        case .watch: self.watchLatest()
+        case .resume: self.resumeHistory()
+        case .backfill: self.backfillHistory()
+        case .pause: self.pause()
+        case .library: self.showViewer()
+        case .files: self.openFiles()
+        case .holds:
+            let item = self.holds.item
+            if item.isEnabled, let selector = item.action {
+                NSApp.sendAction(selector, to: item.target, from: item)
+            }
+        }
+    }
+
+    @MainActor func showPopover() {
+        statusPopover?.show()
+    }
+
+    @MainActor @objc func showStatus() {
+        if detailWindow == nil {
+            detailWindow = dashboardWindow(display: dashboard) { [weak self] action in
+                self?.performDashboardAction(action)
+            }
+        }
+        refresh()
+        detailWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
     private func refresh(){
         let month=state["month"] as? String ?? "—",phase=state["phase"] as? String ?? "ready"
@@ -205,18 +226,26 @@ final class HistoryIndexer: NSObject {
         counts.title="Month: \(c["success"] ?? 0)/\(progress["total"] ?? 0) saved · waiting \(c["waiting"] ?? 0) · unavailable \(c["unavailable"] ?? 0) · uncertain \(c["unknown"] ?? 0) · failed \(c["failed"] ?? 0)"
         usage.title=String(format:"Total estimated $%.4f + $%.4f reserved / $35 · ",spent,reserved)+"Batch: \(progress["batch_new_requests"] ?? 0)/100 new · month $\(progress["calculated_usd"] ?? 0) · total cap $35"
         message.title=String((state["message"] as? String ?? "").prefix(100))
-        item.button?.title = running ? "Running" : (phase == "watching" ? "Watching" : "Paused")
+        item.button?.title = ""
+        item.button?.image = NSImage(systemSymbolName: running ? "photo.stack.fill" : "photo.stack",
+                                     accessibilityDescription: "Photo Signal Indexer · " + label)
         let needsReview = ["unknown", "failed", "unavailable"].reduce(0) { $0 + ((c[$1] as? NSNumber)?.intValue ?? 0) }
         let tooltip = "Photo Signal Indexer · \(phase.capitalized)\n\(month): \(c["success"] ?? 0)/\(progress["total"] ?? 0) saved · \(c["waiting"] ?? 0) waiting · \(needsReview) need review\n" + String(format: "Estimated $%.4f + $%.4f reserved / $35", spent, reserved) + "\nClick for status and controls."
         item.button?.toolTip = tooltip
         item.button?.setAccessibilityHelp(tooltip)
-        statusLine.stringValue = "\(title.title)\n\(scope) · \(counts.title)\n\(message.title)"
-        let total = (progress["total"] as? NSNumber)?.doubleValue ?? 0
-        progressBar.isIndeterminate = running && phase != "indexing"
-        if progressBar.isIndeterminate { progressBar.startAnimation(nil) } else { progressBar.stopAnimation(nil) }
-        progressBar.doubleValue = total > 0 ? ((c["success"] as? NSNumber)?.doubleValue ?? 0) / total : 0
         let completed=state["completed_months"] as? [String] ?? [],gaps=state["gaps"] as? [String] ?? []
-        text.string="PHOTO SIGNAL INDEXER\n\n\(title.title)\n\(counts.title)\n\(usage.title)\n\n\(state["message"] as? String ?? "")\n\nInput tokens: \(input) · Output tokens: \(output)\nCompleted months: \(completed.count)\nMonths with gaps: \(gaps.joined(separator:", "))\n\n100 new requests per batch · up to \(requestConcurrency) concurrent requests · $35 cumulative indexing cap\nMissing previews download from iCloud. Rendered 768px previews go to Fireworks. Names, dates and GPS stay local. Videos excluded.\n\nClose this window to continue from the menu bar. Pause persists across restarts. Quit drains active requests. Watching checks every 15 minutes while awake. Choose Open at Login to start this app automatically.\n\nSaved monthly telemetry:\n" + (String(data:(try? JSONSerialization.data(withJSONObject:progress,options:[.prettyPrinted,.sortedKeys])) ?? Data(),encoding:.utf8) ?? "—")
+        let details = "PHOTO SIGNAL INDEXER\n\n\(title.title)\n\(counts.title)\n\(usage.title)\n\n\(state["message"] as? String ?? "")\n\nInput tokens: \(input) · Output tokens: \(output)\nCompleted months: \(completed.count)\nMonths with gaps: \(gaps.joined(separator:", "))\n\n100 new requests per batch · up to \(requestConcurrency) concurrent requests · $35 cumulative indexing cap\nMissing previews download from iCloud. Rendered 768px previews go to Fireworks. Names, dates and GPS stay local. Videos excluded.\n\nClose this window to continue from the menu bar. Pause persists across restarts. Quit drains active requests. Watching checks every 15 minutes while awake. Choose Open at Login to start this app automatically.\n\nSaved monthly telemetry:\n" + (String(data:(try? JSONSerialization.data(withJSONObject:progress,options:[.prettyPrinted,.sortedKeys])) ?? Data(),encoding:.utf8) ?? "—")
+        func count(_ key: String) -> Int { (c[key] as? NSNumber)?.intValue ?? 0 }
+        let draining = phase == "pausing" || quitCompletion != nil
+        let watching = mode == "watching"
+        dashboard.snapshot = IndexerSnapshot(
+            phase: draining ? "Pausing" : (running ? "Indexing" : (watching ? "Watching" : "Paused")),
+            month: month == "—" ? "No active month" : month, scope: scope,
+            message: state["message"] as? String ?? "", saved: count("success"),
+            waiting: count("waiting"), unavailable: count("unavailable"), uncertain: count("unknown"),
+            failed: count("failed"), total: (progress["total"] as? NSNumber)?.intValue ?? 0,
+            months: completed.count, gaps: gaps.count, requests: (progress["batch_new_requests"] as? NSNumber)?.intValue ?? 0,
+            spent: spent, held: reserved, running: busy, watching: watching, draining: draining, details: details)
     }
     private func run() async throws {
         set("scanning","Reading photo dates to prepare the remaining months…")

@@ -106,6 +106,12 @@ func checkLedger(root: URL) throws {
         defer { sqlite3_close(connection) }
         precondition(sqlite3_exec(connection, sql, nil, nil, nil) == SQLITE_OK)
     }
+    mutate(db, "UPDATE jobs SET analysis_input_sha256='original-hash' WHERE status='success'")
+    do {
+        let ledger = try IndexLedger(base: root, month: "2000-03", contract: contract)
+        let alias = IndexInput(asset: "alias", version: "9", preview: "original-hash", path: "unit", sample: "8")
+        try expect(.review) { _ = try ledger.reserve(alias) { true } }
+    }
     func rejectRewrite(_ file: URL, _ change: String, _ restore: String) throws {
         mutate(file, change)
         try expect(.review) { _ = try IndexLedger(base: root, month: "2000-04", contract: contract) }

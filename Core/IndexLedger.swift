@@ -177,14 +177,19 @@ package final class IndexLedger {
                     """) { row in
                     guard sqlite3_column_int64(row, 0) == 0 else { throw CatalogIssue.invalid }
                 }
+                var analyzed = "NULL"
+                try reader.rows("PRAGMA table_info(jobs)") { row in
+                    if Store.text(row, 1) == "analysis_input_sha256" { analyzed = "j.analysis_input_sha256" }
+                }
                 try reader.rows("""
-                    SELECT j.asset_id,j.input_sha256 FROM jobs j
+                    SELECT j.asset_id,j.input_sha256,\(analyzed) FROM jobs j
                     WHERE j.status IN ('success','unknown','running','failed') OR j.classification_json IS NOT NULL
                        OR j.job_id IN (SELECT job_id FROM attempts)
                     """) { row in
                     guard let asset = Store.text(row, 0), let hash = Store.text(row, 1) else { throw CatalogIssue.invalid }
                     blockedAssets.insert(asset)
                     blockedHashes.insert(hash)
+                    if let original = Store.text(row, 2), !original.isEmpty { blockedHashes.insert(original) }
                 }
             }
             counts[folder.lastPathComponent] = historical.requests - before
