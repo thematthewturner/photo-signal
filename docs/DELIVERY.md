@@ -252,3 +252,9 @@ The same signed pair passed the combined private backup rehearsal with two upgra
 The Library supports Command-F to focus search and Command-R to refresh. Space and Return inspect the first selected grid item in display order. Escape dismisses inspection and restores focus to the grid. An accessibility press inspects the current cell after confirming its index and photo still match. A second activation while the sheet is open is ignored.
 
 The release AppKit test exercised the search focus, refresh recovery, accessible grid, favorite and caption labels, accessibility press, Space, Return, Escape and focus restoration. The synthetic RawTherapee proof, native tests, all 46 Python tests, signed Indexer self-check and popover checks passed. This does not verify spoken VoiceOver output or every control in the application.
+
+### Ratings and comparisons transfer
+
+The native Ratings menu now includes revision-bound comparison votes in its private JSON export. A file may contain comparisons alone. Older individual keeper examples still import. Pair votes require both current identifiers, hashes and revisions. Import previews existing and unavailable comparisons separately. A changed reference during confirmation aborts the write transaction. An intervening local choice takes precedence.
+
+The release suite exercised a votes-only round trip, a tie in reversed display order, duplicate import, malformed and duplicate votes, a changed revision, mixed import rollback and a conflicting newer choice. Individual ratings still produce the reference personalized ordering. Both signed products and offline AppKit, RawTherapee, Indexer and 46 Python checks passed. These are native file transfers. The legacy HTML reviewer's position-based pair format and reviewer reports remain separate.

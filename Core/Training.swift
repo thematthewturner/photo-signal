@@ -13,6 +13,14 @@ private struct TrainingFile: Codable {
         let digest: String?
         let scores: [Double]?
     }
+    struct Frame: Codable, Hashable {
+        let id, digest, revision: String
+    }
+    struct Vote: Codable {
+        let first, second: Frame
+        let choice: Int
+    }
+    let frameVotes: [Vote]?
     let methods: [String]
     let examples: [Example]
     static let names = ["Baseline","Technical","Warmth proxy","Significance proxy"]
@@ -21,6 +29,10 @@ private struct TrainingFile: Codable {
 
 package struct TrainingReview: Sendable {
     fileprivate let entries: [Highlight]
+    fileprivate let votes: [(Photo, Photo, Int)]
+    package var voteCount: Int { votes.count }
+    package let existingVotes: Int
+    package let unavailableVotes: Int
     package let unavailable: Int
     package let unrated: Int
     package let existing: Int
@@ -33,12 +45,40 @@ extension Library {
         guard data.count <= 16 * 1024 * 1024 else { throw CatalogIssue.invalid }
         let file = try JSONDecoder().decode(TrainingFile.self, from: data)
         guard file.methods.dropFirst().prefix(3).elementsEqual(TrainingFile.names.dropFirst()),
-              !file.examples.isEmpty else { throw CatalogIssue.invalid }
+              !file.examples.isEmpty || file.frameVotes?.isEmpty == false else { throw CatalogIssue.invalid }
         var seen = Set<[String]>(), entries = [Highlight]()
         var unavailable = 0, unrated = 0, existing = 0, unversioned = 0
+        var votes = [(Photo, Photo, Int)]()
+        var existingVotes = 0, unavailableVotes = 0
+        var pairs = Set<[TrainingFile.Frame]>()
         let store = try ratingStore()
         let indexed = Set(try months())
         try CatalogReader.read(base.appendingPathComponent("catalog.sqlite")) { reader in
+            func resolve(_ frame: TrainingFile.Frame) throws -> Photo? {
+                var month: String?
+                try reader.rows("SELECT created_at FROM assets WHERE asset_id=? AND active=1 AND media_type=1",
+                                parameters: [frame.id]) { row in
+                    month = Store.text(row, 0).map { String($0.prefix(7)) }
+                }
+                guard let month, indexed.contains(month) else { return nil }
+                let rows = try page(month: month, query: "", favorites: false, ids: [frame.id])
+                guard rows.count == 1, let photo = rows.first, photo.id == frame.id,
+                      photo.hash == frame.digest, photo.revision == frame.revision else { return nil }
+                return photo
+            }
+            for vote in file.frameVotes ?? [] {
+                try Task.checkCancellation()
+                let a = vote.first, b = vote.second
+                guard a.id < b.id, a.digest != b.digest, FrameChoice(rawValue: vote.choice) != nil,
+                      [a.id,b.id,a.digest,b.digest,a.revision,b.revision].allSatisfy({ !$0.isEmpty && !$0.utf8.contains(0) }),
+                      pairs.insert([a,b]).inserted else { throw CatalogIssue.invalid }
+                guard let first = try resolve(a), let second = try resolve(b) else {
+                    unavailableVotes += 1
+                    continue
+                }
+                if try frameChoice(first, second) != nil { existingVotes += 1; continue }
+                votes.append((first, second, vote.choice))
+            }
             for example in file.examples {
                 try Task.checkCancellation()
                 let id = example.id
@@ -75,7 +115,8 @@ extension Library {
                 entries.append(pick)
             }
         }
-        return TrainingReview(entries: entries, unavailable: unavailable, unrated: unrated,
+        return TrainingReview(entries: entries, votes: votes, existingVotes: existingVotes,
+                              unavailableVotes: unavailableVotes, unavailable: unavailable, unrated: unrated,
                               existing: existing, unversioned: unversioned)
     }
 
@@ -94,6 +135,19 @@ extension Library {
                           .double(pick.features.y),.double(pick.features.z),.int(Int64(rating))])
                 inserted += Int(sqlite3_changes(db.handle))
             }
+            for (first, second, choice) in review.votes {
+                try Task.checkCancellation()
+                var values = [Store.Value]()
+                for photo in [first, second] {
+                    guard let revision = photo.revision,
+                          try reviewedPhotos(month: photo.month, ids: [photo.id]) == [photo]
+                    else { throw CatalogIssue.invalid }
+                    values += [.text(photo.id), .text(photo.hash), .text(revision)]
+                }
+                try db.execute("INSERT INTO frame_votes VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+                               values + [.int(Int64(choice))])
+                inserted += Int(sqlite3_changes(db.handle))
+            }
             return inserted
         }
     }
@@ -101,15 +155,28 @@ extension Library {
     package func exportTraining() throws -> Data {
         var rows = [TrainingFile.Example]()
         let db = try ratingStore()
-        try db.execute("SELECT * FROM ratings ORDER BY asset,digest,revision") { row in
-            guard let id = Store.text(row,0), let digest = Store.text(row,1), let revision = Store.text(row,2) else { throw CatalogIssue.invalid }
-            let label = Int(sqlite3_column_int(row,6))
-            guard TrainingFile.order.indices.contains(label) else { throw CatalogIssue.invalid }
-            let scores = [0.0, sqlite3_column_double(row,3), sqlite3_column_double(row,4), sqlite3_column_double(row,5)]
-            rows.append(.init(id: id, labels: .init(keeper: TrainingFile.order[label], must: nil),
-                              revision: revision, digest: digest, scores: scores))
+        var votes = [TrainingFile.Vote]()
+        try db.transaction {
+            try db.execute("SELECT a,hash_a,revision_a,b,hash_b,revision_b,vote FROM frame_votes ORDER BY 1,2,3,4,5,6") { row in
+                let fields = (0...5).compactMap { Store.text(row, Int32($0)) }
+                let choice = Int(sqlite3_column_int64(row, 6))
+                guard fields.count == 6, FrameChoice(rawValue: choice) != nil else { throw CatalogIssue.invalid }
+                votes.append(.init(first: .init(id: fields[0], digest: fields[1], revision: fields[2]),
+                                   second: .init(id: fields[3], digest: fields[4], revision: fields[5]),
+                                   choice: choice))
+            }
+            try db.execute("SELECT * FROM ratings ORDER BY asset,digest,revision") { row in
+                guard let id = Store.text(row,0), let digest = Store.text(row,1), let revision = Store.text(row,2) else { throw CatalogIssue.invalid }
+                let label = Int(sqlite3_column_int(row,6))
+                guard TrainingFile.order.indices.contains(label) else { throw CatalogIssue.invalid }
+                let scores = [0.0, sqlite3_column_double(row,3), sqlite3_column_double(row,4), sqlite3_column_double(row,5)]
+                rows.append(.init(id: id, labels: .init(keeper: TrainingFile.order[label], must: nil),
+                                  revision: revision, digest: digest, scores: scores))
+            }
         }
-        guard !rows.isEmpty else { throw HighlightError.insufficientRatings }
-        return try JSONEncoder().encode(TrainingFile(methods: TrainingFile.names, examples: rows))
+        guard !rows.isEmpty || !votes.isEmpty else { throw HighlightError.insufficientRatings }
+        let data = try JSONEncoder().encode(TrainingFile(frameVotes: votes, methods: TrainingFile.names, examples: rows))
+        guard data.count <= 16 * 1024 * 1024 else { throw CatalogIssue.invalid }
+        return data
     }
 }

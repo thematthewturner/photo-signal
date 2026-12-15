@@ -92,6 +92,13 @@ extension Library {
             warmth REAL, significance REAL, keeper INTEGER CHECK(keeper BETWEEN 0 AND 2),
             PRIMARY KEY(asset,digest,revision))
             """)
+        try db.script("""
+            CREATE TABLE IF NOT EXISTS frame_votes(
+                a TEXT NOT NULL, hash_a TEXT NOT NULL, revision_a TEXT NOT NULL,
+                b TEXT NOT NULL, hash_b TEXT NOT NULL, revision_b TEXT NOT NULL,
+                vote INTEGER NOT NULL CHECK(vote IN (-1,0,1)),
+                PRIMARY KEY(a,hash_a,revision_a,b,hash_b,revision_b));
+            """)
         return db
     }
 

@@ -50,6 +50,29 @@ func checkHighlights(root: URL) throws {
         try library.chooseFrame(.left, left, left)
         fatalError("Same frame accepted twice")
     } catch CatalogIssue.invalid {}
+    let ratings = root.appendingPathComponent("keeper-ratings.sqlite")
+    let votesOnly = try library.exportTraining()
+    write(ratings, "DELETE FROM frame_votes")
+    let votesPreview = try library.reviewTraining(votesOnly)
+    precondition(votesPreview.voteCount == 1 && votesPreview.count == 0)
+    let restored = try library.importTraining(votesPreview)
+    let vote = try library.frameChoice(right, left)
+    precondition(restored == 1 && vote == .tie)
+    let duplicateVotes = try library.importTraining(votesPreview)
+    precondition(duplicateVotes == 0)
+    var malformed = try JSONSerialization.jsonObject(with: votesOnly) as! [String:Any]
+    var pair = (malformed["frameVotes"] as! [[String:Any]])[0]
+    malformed["frameVotes"] = [pair, pair]
+    do {
+        _ = try library.reviewTraining(JSONSerialization.data(withJSONObject: malformed))
+        fatalError("Duplicate pair accepted")
+    } catch CatalogIssue.invalid {}
+    pair["choice"] = 3
+    malformed["frameVotes"] = [pair]
+    do {
+        _ = try library.reviewTraining(JSONSerialization.data(withJSONObject: malformed))
+        fatalError("Invalid pair choice accepted")
+    } catch CatalogIssue.invalid {}
     let legacy = Data("""
         {"methods":["Baseline","Technical","Warmth proxy","Significance proxy"],"examples":[
             {"id":"a","labels":{"keeper":"Maybe","must":true}},
@@ -93,6 +116,24 @@ func checkHighlights(root: URL) throws {
         _ = try library.reviewTraining(Data(repeated.utf8))
         fatalError("Duplicate training example accepted")
     } catch CatalogIssue.invalid {}
+    precondition(check.existingVotes == 1 && check.voteCount == 0)
+    write(ratings, "DELETE FROM ratings; DELETE FROM frame_votes")
+    let mixed = try library.reviewTraining(exported)
+    precondition(mixed.count == 3 && mixed.voteCount == 1)
+    write(database, "UPDATE assets SET modified_at='v2' WHERE asset_id='c'")
+    let stale = try library.reviewTraining(exported)
+    precondition(stale.unavailableVotes == 1 && stale.voteCount == 0)
+    do {
+        _ = try library.importTraining(mixed)
+        fatalError("Stale comparison accepted")
+    } catch CatalogIssue.invalid {}
+    write(database, "UPDATE assets SET modified_at='v1' WHERE asset_id='c'")
+    let afterRollback = try library.reviewTraining(exported)
+    precondition(afterRollback.count == 3 && afterRollback.voteCount == 1)
+    try library.chooseFrame(.right, left, right)
+    let imported = try library.importTraining(mixed)
+    let newer = try library.frameChoice(left, right)
+    precondition(imported == 3 && newer == .right)
     let learned = try library.highlights(year: "2000", personalized: true)
     precondition(learned.map(\.id) == ["a","b","c"])
     for (pick,expected) in zip(learned,[77.5,48.55,25]) { precondition(abs(pick.score - expected) < 0.00001) }

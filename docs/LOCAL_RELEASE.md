@@ -18,7 +18,7 @@ Click the stacked-photo icon in the menu bar. The percentage reflects a saved mo
 
 AI Search and Best Picks ask before transfer. Review the resulting selection before creating any album. Creating an album adds references in Photos and may sync through iCloud. No album is required to browse or print.
 
-In Highlights, mark two photos for comparison, then select Compare. Left Arrow, Right Arrow and T save a local preference or tie. Individual keeper ratings train personalized ranking. Compare votes remain in the local database and are outside the keeper ratings JSON export.
+In Highlights, mark two photos for comparison, then select Compare. Left Arrow, Right Arrow and T save a local preference or tie. Individual keeper ratings train personalized ranking. Ratings → Export Ratings includes comparison votes as well as individual ratings. Keep this private JSON file local. Import Ratings previews eligible entries and preserves existing choices. Changed or missing frames are skipped.
 
 Print opens local 8×10 proofs. Inspect face protection, crop or border and resolution before saving. Optional automatic edits use RawTherapee in Applications. Print files are created in a fresh folder. No orders or uploads occur.
 

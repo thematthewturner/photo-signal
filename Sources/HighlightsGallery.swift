@@ -201,35 +201,37 @@ extension HighlightsGallery {
                         return try library.reviewTraining(Data(contentsOf: url))
                     }.value
                     let alert = NSAlert()
-                    alert.messageText = "Import \(preview.count) keeper ratings?"
+                    alert.messageText = "Import \(preview.count) keeper ratings and \(preview.voteCount) comparisons?"
                     alert.informativeText = """
                     \(preview.unversioned) matches lack full version information. These ratings will apply to the current indexed photo with the same identifier.
 
                     \(preview.existing) existing ratings preserved
                     \(preview.unavailable) unavailable or changed
                     \(preview.unrated) without a rating
+                    \(preview.existingVotes) existing comparisons preserved
+                    \(preview.unavailableVotes) comparisons with changed or missing photos
 
                     The source file stays unchanged.
                     """
                     alert.addButton(withTitle: "Cancel")
-                    if preview.count > 0 { alert.addButton(withTitle: "Import") }
+                    if preview.count + preview.voteCount > 0 { alert.addButton(withTitle: "Import") }
                     guard alert.runModal() == .alertSecondButtonReturn else { return }
                     let count = try await Task.detached { [library] in try library.importTraining(preview) }.value
-                    result.messageText = "Imported \(count) of \(preview.count) ratings"
+                    result.messageText = "Imported \(count) of \(preview.count + preview.voteCount) reviewed entries"
                     state.generation = UUID()
                 } else {
                     let panel = NSSavePanel()
                     panel.allowedContentTypes = [.json]
                     panel.nameFieldStringValue = "Photo Signal Ratings.json"
-                    panel.message = "Private export containing photo identifiers, revisions, hashes, scores and ratings. Choose a new local file."
+                    panel.message = "Private export containing photo identifiers, revisions, hashes, scores, ratings and comparison votes. Choose a new local file."
                     guard panel.runModal() == .OK, let url = panel.url else { return }
                     try await Task.detached { [library] in
                         try library.exportTraining().write(to: url, options: .withoutOverwriting)
                     }.value
-                    result.messageText = "Saved keeper ratings"
+                    result.messageText = "Saved ratings and comparisons"
                 }
             } catch HighlightError.insufficientRatings {
-                result.messageText = "Rate photos before exporting."
+                result.messageText = "Rate or compare photos before exporting."
             } catch {
                 result.messageText = importing ? "Import failed. Check the training file and current catalog." :
                     "Export failed. Choose a new writable file."
