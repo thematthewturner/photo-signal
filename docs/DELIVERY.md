@@ -282,3 +282,11 @@ All 50 Python tests passed, including a mocked successful published review and p
 ### Compatibility transfer dialog verification
 
 The release AppKit suite now loads a synthetic published page in a nonpersistent WebKit session. It posts search, album planning and visual review messages through the viewer bridge. For each action the test clicks Cancel and waits for the page to receive its cancellation callback with no dispatch. It then clicks Send and checks one matching dispatch to an offline handler in place of the paid subprocess. All six paths passed, resolving the modal coverage gap above. The fixture does not exercise a live provider. Both signed bundles, 50 Python checks, synthetic proof, native UI, paused Indexer and menu bar checks passed.
+
+### Closed WAL Library launch
+
+A closed SQLite database can retain WAL mode without a WAL or shared-memory file. A read-only connection on macOS can then fail before reading the schema. The earlier migration rehearsal normalized copied files to DELETE mode, so it did not exercise this launch condition.
+
+Library page reads now use a private APFS clone for each closed WAL input. Only the clone is opened as immutable. The reader checks file identity and absence of companion files across cloning, retains SQLite no-follow protection and cleans up on return. Databases with companion files use normal read-only SQLite access. Cloning requires a compatible volume and an abrupt process exit may leave temporary files. Other readers have not been changed.
+
+The regression test exercises both closed inputs, verifies search and checks unchanged bytes and absence of new companion files. An offline native page probe on unmodified private copies matched the independently checked query and preserved input hashes. The release suites, 50 Python tests, signed packaging and offline Indexer tests passed. This does not establish successful display in the installed viewer.

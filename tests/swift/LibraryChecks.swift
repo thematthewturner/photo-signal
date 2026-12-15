@@ -55,6 +55,24 @@ func checkLibrary(root: URL, preserve: Bool = false) throws {
     precondition(profile.total == 2 && profile.favorites == 1 && profile.classified == 1)
     precondition(profile.kinds == ["Photo": 1] && profile.scenes == ["Unknown": 1] && profile.years == ["2000": 2])
     if preserve { return }
+    let closedFiles = [folder.appendingPathComponent("run.sqlite"), root.appendingPathComponent("catalog.sqlite")]
+    for file in closedFiles {
+        let seed = file.appendingPathExtension("seed")
+        try FileManager.default.copyItem(at: file, to: seed)
+        write(seed, "PRAGMA journal_mode=WAL; PRAGMA wal_checkpoint(TRUNCATE);")
+        try Data(contentsOf: seed).write(to: file, options: .atomic)
+    }
+    let original = try closedFiles.map { try Data(contentsOf: $0) }
+    let closedPage = try library.page(month: month, query: "blue", favorites: true)
+    precondition(closedPage == results)
+    for (file, bytes) in zip(closedFiles, original) {
+        let current = try Data(contentsOf: file)
+        precondition(current == bytes && current[18] == 2)
+        for suffix in ["-wal","-shm","-journal"] {
+            precondition(!FileManager.default.fileExists(atPath: file.path + suffix))
+        }
+        write(file, "PRAGMA journal_mode=DELETE;")
+    }
     try library.createGroup("Travel", tag: false, photos: all)
     try library.createGroup("Travel", tag: true, photos: [])
     let groups = try Library(base: root).groups()

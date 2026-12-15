@@ -84,24 +84,18 @@ package struct Library: Sendable {
         let run = base.appendingPathComponent("cloud-index/\(month)/run.sqlite")
         let catalog = base.appendingPathComponent("catalog.sqlite")
         var photos: [Photo] = []
-        try CatalogReader.read(run) { reader in
-            guard FileManager.default.fileExists(atPath: catalog.path),
-                  try catalog.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
-                throw CatalogIssue.missing
-            }
-            guard let path = realpath(catalog.path, nil) else { throw CatalogIssue.missing }
-            defer { free(path) }
-            try reader.rows("ATTACH DATABASE ? AS library", parameters: [String(cString: path)]) { _ in }
+        let snapshot = LibraryReadSnapshot()
+        defer { withExtendedLifetime(snapshot) {} }
+        try CatalogReader.readLibrary(run, snapshot: snapshot) { reader in
+            try reader.rows("ATTACH DATABASE ? AS library", parameters: [snapshot.path(catalog)]) { _ in }
             guard sqlite3_db_readonly(reader.db, "library") == 1 else { throw CatalogIssue.unsafePath }
             var conditions = ["j.active=1", "j.status='success'", "a.active=1", "a.media_type=1",
                               "j.source_modified_at IS a.modified_at", "s.source_modified_at IS a.modified_at",
                               "s.input_sha256=coalesce(j.analysis_input_sha256,j.input_sha256)"]
             var parameters = [String]()
             if let group {
-                guard try organization.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false,
-                      let resolved = realpath(organization.path, nil) else { throw CatalogIssue.missing }
-                defer { free(resolved) }
-                try reader.rows("ATTACH DATABASE ? AS organizer", parameters: [String(cString: resolved)]) { _ in }
+                try reader.rows("ATTACH DATABASE ? AS organizer", parameters: [snapshot.path(organization)]) { _ in }
+                guard sqlite3_db_readonly(reader.db, "organizer") == 1 else { throw CatalogIssue.unsafePath }
                 conditions.append("a.asset_id IN (SELECT asset_id FROM organizer.members WHERE group_id=?)")
                 parameters.append(group)
             }

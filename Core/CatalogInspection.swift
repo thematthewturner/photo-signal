@@ -14,8 +14,16 @@ struct CatalogReader {
         guard try file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false,
               let resolved = realpath(file.path, nil) else { throw CatalogIssue.unsafePath }
         defer { free(resolved) }
+        return try readPath(String(cString: resolved), flags: SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW, body)
+    }
+
+    static func readLibrary<T>(_ file: URL, snapshot: LibraryReadSnapshot, _ body: (CatalogReader) throws -> T) throws -> T {
+        try readPath(snapshot.path(file), flags: SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW | SQLITE_OPEN_URI, body)
+    }
+
+    private static func readPath<T>(_ path: String, flags: Int32, _ body: (CatalogReader) throws -> T) throws -> T {
         var handle: OpaquePointer?
-        let code = sqlite3_open_v2(resolved, &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW, nil)
+        let code = sqlite3_open_v2(path, &handle, flags, nil)
         defer { sqlite3_close(handle) }
         guard code == SQLITE_OK, let handle else { throw CatalogIssue.unreadable }
         sqlite3_busy_timeout(handle, 500)
