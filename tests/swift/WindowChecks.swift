@@ -114,6 +114,22 @@ import PhotoSignalCore
     grid.selectionIndexPaths = [IndexPath(item: 0, section: 0)]
     controller.collectionView(grid, didSelectItemsAt: grid.selectionIndexPaths)
     precondition(views.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "blue" && !($0 is NSSearchField) })
+    let refresh = views.compactMap { $0 as? NSButton }.first { $0.toolTip == "Refresh library" }!
+    let catalog = root.appendingPathComponent("catalog.sqlite")
+    let offline = root.appendingPathComponent("offline.sqlite")
+    let selection = grid.selectionIndexPaths
+    try FileManager.default.moveItem(at: catalog, to: offline)
+    refresh.performClick(nil)
+    try await until("refresh failure") {
+        views.compactMap { $0 as? NSTextField }.contains { $0.stringValue.hasPrefix("Refresh failed") }
+    }
+    precondition(grid.numberOfItems(inSection: 0) == 1 && grid.selectionIndexPaths == selection)
+    try FileManager.default.moveItem(at: offline, to: catalog)
+    refresh.performClick(nil)
+    try await until("refresh recovery") {
+        views.compactMap { $0 as? NSTextField }.contains { $0.stringValue.hasPrefix("1 photo") }
+    }
+    precondition(!selection.isEmpty && grid.selectionIndexPaths == selection && search.stringValue == "blue")
     for title in ["New Folder…", "New Tag…"] {
         dismiss("Create", entering: "Weekend")
         button(title).performClick(nil)

@@ -123,6 +123,7 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
     }
     private var position = Position()
     private var restoring: Int?
+    private var showingCollection = false
     private var browsingMonth = false
     private var positionURL: URL { base.appendingPathComponent("library-position-v1.json") }
 
@@ -388,6 +389,7 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         search.widthAnchor.constraint(greaterThanOrEqualToConstant: 190).isActive = true
         let refresh = NSButton(image: NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Refresh library")!,
                                target: self, action: #selector(refreshMonths))
+        refresh.toolTip = "Refresh library"
         let zoom = NSSlider(value: position.size, minValue: 110, maxValue: 320, target: self, action: #selector(resize(_:)))
         zoom.setAccessibilityLabel("Thumbnail size")
         zoom.widthAnchor.constraint(equalToConstant: 96).isActive = true
@@ -569,10 +571,21 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         let previous = monthPicker.titleOfSelectedItem ?? position.month
         do {
             let months = try library.months()
+            if !photos.isEmpty && !months.contains(previous) {
+                status.stringValue = "Month unavailable. Showing previous photos. Refresh to retry."
+                return
+            }
             monthPicker.removeAllItems()
             monthPicker.addItems(withTitles: months)
             if months.contains(previous) { monthPicker.selectItem(withTitle: previous) }
-            reloadMonth(restore: true)
+            if !showingCollection, !photos.isEmpty, previous == month, restoring == nil {
+                task?.cancel()
+                task = nil
+                status.stringValue = "Refreshing photos…"
+                loadPage(replacing: true)
+            } else {
+                reloadMonth(restore: true)
+            }
         } catch { status.stringValue = "Could not read the library. Check access and refresh." }
     }
 
@@ -751,6 +764,7 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
                     groupFilter = nil
                     organize.title = "Folders & Tags"
                     rememberPosition()
+                    showingCollection = true
                     browsingMonth = false
                     restoring = nil
                     month = item.month
@@ -788,6 +802,7 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         generation = UUID()
         month = monthPicker.titleOfSelectedItem ?? ""
         more = !month.isEmpty
+        showingCollection = false
         browsingMonth = more && filters.count == 0 && groupFilter == nil && search.stringValue.isEmpty && favorites.state != .on
         restoring = restore && browsingMonth && position.month == month && position.index > 0 ? position.index : nil
         reasons.removeAll()
@@ -800,29 +815,51 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         loadPage()
     }
 
-    private func loadPage() {
-        guard more, task == nil else { return }
+    private func loadPage(replacing: Bool = false) {
+        guard more || replacing, task == nil else { return }
         let current = generation
         let query = search.stringValue
         let onlyFavorites = favorites.state == .on
         let activeFilters = filters
         let group = groupFilter?.id
-        let start = photos.count
-        let limit = restoring.map { min(50000, max(200, $0 - start + 200)) } ?? 200
+        let start = replacing ? 0 : photos.count
+        let limit = replacing ? max(200, photos.count) : restoring.map { min(50000, max(200, $0 - start + 200)) } ?? 200
         loading.startAnimation(nil)
         task = Task { [library, month] in
             let work = Task.detached(priority: .userInitiated) {
-                try library.page(month: month, query: query, favorites: onlyFavorites, offset: start, group: group, filters: activeFilters, limit: limit)
+                var results = [Photo]()
+                while results.count < limit {
+                    try Task.checkCancellation()
+                    let count = min(50000, limit - results.count)
+                    let chunk = try library.page(month: month, query: query, favorites: onlyFavorites,
+                                                 offset: start + results.count, group: group, filters: activeFilters, limit: count)
+                    results += chunk
+                    if chunk.count < count { break }
+                }
+                return results
             }
             do {
                 let page = try await withTaskCancellationHandler(operation: { try await work.value },
                                                                  onCancel: { work.cancel() })
-                guard generation == current else { return }
-                let known = Set(photos.map(\.id))
-                photos += page.filter { !known.contains($0.id) }
+                guard !Task.isCancelled, generation == current else { return }
+                if replacing {
+                    let selected = Set(selectedPhotos)
+                    generation = UUID()
+                    queue.cancelAllOperations()
+                    reasons.removeAll()
+                    var seen = Set<String>()
+                    photos = page.filter { seen.insert($0.id).inserted }
+                    grid.reloadData()
+                    grid.selectionIndexPaths = Set(photos.indices.filter { selected.contains(photos[$0]) }
+                        .map { IndexPath(item: $0, section: 0) })
+                    inspectSelection()
+                } else {
+                    let known = Set(photos.map(\.id))
+                    photos += page.filter { !known.contains($0.id) }
+                    grid.insertItems(at: Set((start..<photos.count).map { IndexPath(item: $0, section: 0) }))
+                }
                 more = page.count == limit && photos.count > start
                 task = nil
-                grid.insertItems(at: Set((start..<photos.count).map { IndexPath(item: $0, section: 0) }))
                 if let target = restoring {
                     if target >= photos.count && more {
                         loadPage()
@@ -835,12 +872,13 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
                     }
                 }
                 status.stringValue = photos.isEmpty ? "No matching photos. Try a different month or clear the filters." :
-                    "\(photos.count) photos\(more ? " loaded" : "")    •    Double-click or press Space to inspect"
+                    "\(photos.count) \(photos.count == 1 ? "photo" : "photos")\(more ? " loaded" : "")    •    Double-click or press Space to inspect"
             } catch {
-                guard generation == current else { return }
+                guard !Task.isCancelled, generation == current else { return }
                 task = nil
                 more = false
-                status.stringValue = "Could not read this month. Check the catalog and refresh."
+                status.stringValue = replacing ? "Refresh failed. Showing previous photos. Check the catalog and retry." :
+                    "Could not read this month. Check the catalog and refresh."
             }
             loading.stopAnimation(nil)
         }
