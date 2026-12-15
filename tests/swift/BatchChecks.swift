@@ -122,7 +122,7 @@ func checkBatch(root: URL) async throws {
     precondition(inspection.attempts == 1 && inspection.assets == 1 && inspection.held == 0)
 }
 
-private func checkSingleRequest(root: URL) async throws {
+func checkSingleRequest(root: URL) async throws {
     let cache = root.appendingPathComponent("sandbox-cache/2000-01")
     try FileManager.default.createDirectory(at: cache.appendingPathComponent("images-768"), withIntermediateDirectories: true)
     var manifest = Data()

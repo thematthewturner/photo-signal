@@ -37,6 +37,19 @@ func checkHighlights(root: URL) throws {
     precondition(ranked.map(\.id) == ["a","c","b"] && ranked.map(\.score) == [92,63,51])
     let ordered = try library.highlights(year: "2000", personalized: false, varied: false)
     precondition(ordered.map(\.id) == ["a","c","b","e"])
+    let left = ranked[0].photo, right = ranked[1].photo
+    let unseen = try library.frameChoice(left, right)
+    precondition(unseen == nil)
+    try library.chooseFrame(.left, left, right)
+    let flipped = try Library(base: root).frameChoice(right, left)
+    precondition(flipped == .right)
+    try library.chooseFrame(.tie, right, left)
+    let tied = try library.frameChoice(left, right)
+    precondition(tied == .tie)
+    do {
+        try library.chooseFrame(.left, left, left)
+        fatalError("Same frame accepted twice")
+    } catch CatalogIssue.invalid {}
     let legacy = Data("""
         {"methods":["Baseline","Technical","Warmth proxy","Significance proxy"],"examples":[
             {"id":"a","labels":{"keeper":"Maybe","must":true}},
@@ -51,6 +64,14 @@ func checkHighlights(root: URL) throws {
     let unchanged = try library.highlights(year: "2000", personalized: false)
     precondition(unchanged.allSatisfy { $0.rating == nil })
     let database = root.appendingPathComponent("catalog.sqlite")
+    write(database, "UPDATE assets SET active=0 WHERE asset_id='a'")
+    do {
+        try library.chooseFrame(.right, left, right)
+        fatalError("Unavailable frame accepted")
+    } catch CatalogIssue.invalid {}
+    write(database, "UPDATE assets SET active=1 WHERE asset_id='a'")
+    let retainedVote = try library.frameChoice(left, right)
+    precondition(retainedVote == .tie)
     write(database, "UPDATE assets SET active=0 WHERE asset_id='b'")
     do {
         _ = try library.importTraining(preview)

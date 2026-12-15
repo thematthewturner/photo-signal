@@ -30,7 +30,7 @@ struct HighlightsGallery: View {
                 }.fixedSize().disabled(state.loading || state.transferring)
                 Button("Refresh") { state.generation = UUID() }
                 Button("Print (\(state.keep.count))") {
-                    let selection = state.picks.filter { state.keep.contains($0.id) }.map(\.photo)
+                    let selection = state.picks.filter { state.keep.contains($0.photo) }.map(\.photo)
                     state.printing = true
                     Task { @MainActor in
                         defer { state.printing = false }
@@ -42,13 +42,19 @@ struct HighlightsGallery: View {
                 if state.loading { ProgressView().controlSize(.small) }
                 Text(state.status).foregroundStyle(.secondary)
                 Spacer()
+                if !state.frames.isEmpty {
+                    Button("Clear") { state.frames.removeAll() }.buttonStyle(.link)
+                }
+                Button("Compare (\(state.frames.count)/2)") { state.comparing = true }
+                    .disabled(state.frames.count != 2 || state.loading)
             }
             ScrollView {
                 LazyVGrid(columns: [GridItem(.flexible()),GridItem(.flexible())], spacing: 20) {
                     ForEach(Array(state.picks.enumerated()), id: \.element.id) { index, pick in
                         HighlightCard(library: library, pick: pick, rank: index + 1,
-                                      selected: Binding(get: { state.keep.contains(pick.id) }, set: { value in
-                            if value { state.keep.insert(pick.id) } else { state.keep.remove(pick.id) }
+                                      frames: $state.frames,
+                                      selected: Binding(get: { state.keep.contains(pick.photo) }, set: { value in
+                            if value { state.keep.insert(pick.photo) } else { state.keep.remove(pick.photo) }
                         }))
                         .id(pick.photo)
                     }
@@ -57,6 +63,11 @@ struct HighlightsGallery: View {
         }
         .padding(20)
         .frame(minWidth: 840, minHeight: 520)
+        .sheet(isPresented: $state.comparing) {
+            if state.frames.count == 2 {
+                FrameReview(library: library, left: state.frames[0], right: state.frames[1])
+            }
+        }
         .preferredColorScheme(state.dark ? .dark : .light)
         .task(id: "\(state.year)-\(state.personalized)-\(state.variety)-\(state.generation)") {
             state.loading = true
@@ -69,7 +80,9 @@ struct HighlightsGallery: View {
                                                                    onCancel: { work.cancel() })
                 try Task.checkCancellation()
                 state.picks = result
-                state.keep.formIntersection(result.map(\.id))
+                let current = Set(result.map(\.photo))
+                state.keep.formIntersection(current)
+                state.frames.removeAll { !current.contains($0) }
                 state.status = result.isEmpty ? "No eligible indexed photos." :
                     "\(result.count) picks · Rate photos and refresh to update personalized rankings."
             } catch {
@@ -86,6 +99,7 @@ private struct HighlightCard: View {
     let library: Library
     let pick: Highlight
     let rank: Int
+    @Binding var frames: [Photo]
     @Binding var selected: Bool
     @StateObject private var state = CardState()
 
@@ -100,6 +114,10 @@ private struct HighlightCard: View {
             HStack {
                 Text("#\(rank)  ·  \(pick.photo.date.prefix(10))  ·  \(Int(pick.score.rounded())) pts").bold()
                 Spacer()
+                Toggle("Compare", isOn: Binding(get: { frames.contains(pick.photo) }, set: { enabled in
+                    frames.removeAll { $0 == pick.photo }
+                    if enabled && frames.count < 2 { frames.append(pick.photo) }
+                })).disabled(frames.count == 2 && !frames.contains(pick.photo))
                 Toggle("Print", isOn: $selected)
             }
             Text(pick.photo.caption).lineLimit(2)
@@ -144,7 +162,9 @@ private final class GalleryState: ObservableObject {
     @Published var variety = true
     @Published var dark = true
     @Published var picks = [Highlight]()
-    @Published var keep = Set<String>()
+    @Published var keep = Set<Photo>()
+    @Published var frames = [Photo]()
+    @Published var comparing = false
     @Published var status = "Ranking indexed photos…"
     @Published var loading = false
     @Published var printing = false

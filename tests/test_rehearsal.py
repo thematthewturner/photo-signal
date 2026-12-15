@@ -119,6 +119,13 @@ class RecoveryTests(unittest.TestCase):
             for name in ("keeper-ratings.sqlite","hold-review.sqlite", "organization.sqlite"):
                 with closing(sqlite3.connect(latest / name)) as db:
                     db.executescript("CREATE TABLE example(x); INSERT INTO example VALUES(1)")
+            with closing(sqlite3.connect(latest / "keeper-ratings.sqlite")) as db:
+                db.executescript("""
+                    CREATE TABLE frame_votes(a,hash_a,revision_a,b,hash_b,revision_b,vote,
+                        PRIMARY KEY(a,hash_a,revision_a,b,hash_b,revision_b));
+                    INSERT INTO frame_votes VALUES('a','h1','v1','b','h2','v1',-1);
+                    INSERT INTO frame_votes VALUES('a','h1','v1','b','h3','v2',0);
+                """)
             usage = "viewer-usage.sqlite"
             for generation in (original, latest):
                 with closing(sqlite3.connect(generation / usage)) as db:
@@ -175,6 +182,9 @@ class RecoveryTests(unittest.TestCase):
             reverse_copy(original, latest, output)
             self.assertEqual((output / inventory).read_bytes(), (latest / inventory).read_bytes())
             self.assertTrue((output / guard).is_file())
+            with closing(sqlite3.connect(output / "keeper-ratings.sqlite")) as db:
+                self.assertEqual(db.execute("SELECT hash_b,revision_b,vote FROM frame_votes ORDER BY revision_b").fetchall(),
+                                 [("h2","v1",-1),("h3","v2",0)])
             with closing(sqlite3.connect(output / usage)) as db:
                 self.assertEqual(db.execute("SELECT * FROM requests ORDER BY id").fetchall(), expected_usage)
             for sql, undo in [("UPDATE attempts SET cost=0 WHERE id=2","UPDATE attempts SET cost=0.5 WHERE id=2"),

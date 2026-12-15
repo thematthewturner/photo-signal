@@ -1,5 +1,6 @@
 import AppKit
 import WebKit
+import SwiftUI
 import LegacyUI
 import PhotoSignalCore
 
@@ -60,7 +61,28 @@ import PhotoSignalCore
     app.run()
 }
 
+@MainActor private func exerciseFrameReview(root: URL) async throws {
+    try await checkSingleRequest(root: root)
+    let library = Library(base: root)
+    let photos = try library.page(month: "2000-01", query: "", favorites: false)
+    precondition(photos.count == 2)
+    let editor = FrameReview(library: library, left: photos[0], right: photos[1])
+    let window = NSWindow(contentViewController: NSHostingController(rootView: editor))
+    window.makeKeyAndOrderFront(nil)
+    defer { window.orderOut(nil) }
+    try await until("frame comparison keyboard action") {
+        if let choice = try? library.frameChoice(photos[0], photos[1]) { return choice == .tie }
+        guard let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+            characters: "t", charactersIgnoringModifiers: "t", isARepeat: false, keyCode: 17) else { return false }
+        _ = window.performKeyEquivalent(with: key)
+        return false
+    }
+    FileHandle.standardError.write(Data("Frame comparison tie saved\n".utf8))
+}
+
 @MainActor private func exerciseLibrary(root: URL) async throws {
+    try await exerciseFrameReview(root: root.appendingPathComponent("comparison"))
     let timer = IndexerTimer()
     var ticks = 0
     timer.schedule(busy: true, watching: false, deadline: .distantPast) { ticks += 100 }
