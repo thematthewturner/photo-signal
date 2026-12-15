@@ -22,6 +22,19 @@ final class IndexerDelegate: NSObject, NSApplicationDelegate {
 }
 
 @MainActor package func launchIndexer() {
+    if CommandLine.arguments.contains("--offline-self-check") {
+        Task {
+            do {
+                try await IndexerSelfCheck.run()
+                print("Offline Indexer check passed. Two paused passes, zero attempts and no holds.")
+                exit(0)
+            } catch {
+                FileHandle.standardError.write(Data("Offline Indexer check failed.\n".utf8))
+                exit(1)
+            }
+        }
+        dispatchMain()
+    }
     let app = NSApplication.shared
     let delegate = IndexerDelegate()
     app.delegate = delegate

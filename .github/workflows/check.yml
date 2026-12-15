@@ -19,3 +19,6 @@ jobs:
           grep -Fx 'Synthetic Library UI checks passed' "$RUNNER_TEMP/ui-checks.log"
         timeout-minutes: 3
       - run: zsh scripts/build-products.sh
+      - name: Verify packaged Indexer stays paused offline
+        run: '"$HOME/Library/Caches/PhotoSignalBuild/products/Photo Signal Indexer.app/Contents/MacOS/PhotoSignal" --offline-self-check'
+        timeout-minutes: 2

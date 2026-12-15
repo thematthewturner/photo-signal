@@ -134,3 +134,9 @@ The review uses the global worker lock while reading and rechecks the identity, 
 ## Indexer menu verification
 
 The same AppKit menu controller used in the Indexer now runs in the synthetic UI suite independent of startup, scheduling, login and Photos. The release suite exercised cancellation, confirmation, unchanged reservation amount and reopening a retained request. Three successive debug UI runs also verified that review becomes unavailable during an active dialog and that confirming after the coordinator leaves the paused state records no decision. Both products verified and all 41 Python tests passed. This isolates the menu and ledger, without exercising a live menu bar agent.
+
+## Print comparison and packaged Indexer
+
+Native print proofs compare 32 × 32 sRGB render samples before framing. The maximum mean channel difference must be at most 4 on the same dated day or 1.5 otherwise, with aspect ratio difference below 0.02. Matches warn by default. Opt into skipping before choosing a destination. Only successful saves participate. The report includes duplicate skips, white borders and below-optimal counts. Synthetic tests cover color thresholds, date and aspect differences. Core Graphics high-quality sampling can differ from Pillow BOX. No real Photos export or RawTherapee comparison was performed.
+
+The signed Indexer executable now accepts `--offline-self-check`. This path bypasses the menu delegate, scheduling, login and Photos access. It generates one synthetic JPEG and manifest in a disposable directory and uses the packaged contract and a non-networking transport. Two passes through the native worker with missing consent settings returned paused. Catalog inspection confirmed one asset and zero attempts, spending and holds. The local release checks, UI and 41 Python tests passed. CI also runs the signed executable after packaging.
