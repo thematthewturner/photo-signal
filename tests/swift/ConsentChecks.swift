@@ -4,6 +4,23 @@ import Foundation
 @main
 struct ConsentChecks {
     static func main() async throws {
+        let args = CommandLine.arguments
+        if args.count >= 3, ["--seed-launch", "--measure-launch"].contains(args[1]) {
+            let root = URL(fileURLWithPath: args[2]).resolvingSymlinksInPath()
+            let temp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            guard root.deletingLastPathComponent().path == temp.path,
+                  root.lastPathComponent.hasPrefix("signal-grid-") else { exit(2) }
+            let marker = root.appendingPathComponent("synthetic-grid")
+            if args[1] == "--seed-launch" {
+                guard try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty else { exit(2) }
+                try benchmarkLibrary(root: root, seedOnly: true)
+                try Data().write(to: marker)
+            } else {
+                guard FileManager.default.fileExists(atPath: marker.path) else { exit(2) }
+                runWindowChecks(root: root, benchmark: true)
+            }
+            return
+        }
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--verify-exclusions" {
             do {
                 try checkExclusions(root: URL(fileURLWithPath: CommandLine.arguments[2]).resolvingSymlinksInPath())

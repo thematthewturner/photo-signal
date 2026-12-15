@@ -61,6 +61,19 @@ import PhotoSignalCore
 }
 
 @MainActor private func exerciseLibrary(root: URL) async throws {
+    let timer = IndexerTimer()
+    var ticks = 0
+    timer.schedule(busy: true, watching: false, deadline: .distantPast) { ticks += 100 }
+    precondition(timer.scheduled)
+    timer.schedule(busy: false, watching: false, deadline: .distantPast) { ticks += 100 }
+    precondition(!timer.scheduled)
+    timer.schedule(busy: false, watching: true, deadline: .distantPast) { ticks += 1 }
+    try await until("one watch deadline") { ticks == 1 }
+    precondition(!timer.scheduled)
+    timer.schedule(busy: false, watching: true, deadline: .distantPast) { ticks += 1 }
+    timer.cancel()
+    try await Task.sleep(for: .milliseconds(250))
+    precondition(!timer.scheduled && ticks == 1)
     FileHandle.standardError.write(Data("Starting UI checks\n".utf8))
     let app = NSApplication.shared
     let controller = LibraryWindow(base: root)
@@ -219,6 +232,10 @@ import PhotoSignalCore
         }
     }
     try await decoded()
+    if CommandLine.arguments.contains("--measure-launch") {
+        print(DispatchTime.now().uptimeNanoseconds)
+        return
+    }
     if CommandLine.arguments.contains("--scroll") {
         try await measureScroll(grid, window: window)
         return

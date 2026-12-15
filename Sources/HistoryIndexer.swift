@@ -6,7 +6,7 @@ import CryptoKit
 /// Menu-bar coordinator. Durable manifests and monthly job databases own the checkpoints.
 final class HistoryIndexer: NSObject {
     private var item: NSStatusItem!
-    private var timer: Timer?
+    private let timer = IndexerTimer()
     private let requestConcurrency = 1
     private lazy var consent = IndexConsent(file: settingsURL)
     private var busy = false
@@ -70,7 +70,6 @@ final class HistoryIndexer: NSObject {
         }
         NotificationCenter.default.addObserver(self, selector: #selector(syncLogin),
                                                name: NSApplication.didBecomeActiveNotification, object: nil)
-        timer=Timer.scheduledTimer(withTimeInterval:5,repeats:true) { [weak self] _ in self?.tick() }
         refresh()
         if settings.mode == "watching" { start(backfill: settings.backfill) }
     }
@@ -104,9 +103,17 @@ final class HistoryIndexer: NSObject {
         state["backfill_start_year"] = String(year); save()
         start(backfill: true)
     }
-    private func tick() {
-        if busy { refresh() }
-        if mode == "watching", !busy, quitCompletion == nil, Date() >= nextScan { resume() }
+    private func scheduleUpdates() {
+        guard quitCompletion == nil else { timer.cancel(); return }
+        timer.schedule(busy: busy, watching: mode == "watching" && consent.active,
+                       deadline: nextScan) { [weak self] in
+            guard let self else { return }
+            if self.busy { self.refresh() }
+            else if self.mode == "watching", self.consent.active {
+                if Date() >= self.nextScan { self.resume() }
+                else { self.scheduleUpdates() }
+            }
+        }
     }
     func prepareToQuit(_ completion: @escaping () -> Void) {
         guard ownsProcessLock else { completion(); return }
@@ -130,6 +137,7 @@ final class HistoryIndexer: NSObject {
     private func stopped() -> Bool { stateLock.lock();defer{stateLock.unlock()};return stop }
     @objc func resume() {
         guard !busy, consent.active, mode == "watching" || mode == "single", quitCompletion == nil else { return }
+        timer.cancel()
         nextScan = Date().addingTimeInterval(900)
         if PHPhotoLibrary.authorizationStatus(for:.readWrite) == .notDetermined {
             set("authorizing","Waiting for macOS Photos access approval…")
@@ -148,6 +156,7 @@ final class HistoryIndexer: NSObject {
         }
         let single = mode == "single"
         busy=true;stateLock.lock();stop=false;stateLock.unlock()
+        scheduleUpdates()
         Task.detached(priority: .utility) { [self] in
             defer { DispatchQueue.main.async {
                 if single {
@@ -155,7 +164,7 @@ final class HistoryIndexer: NSObject {
                     self.consent.invalidate()
                     if self.state["phase"] as? String == "pausing" { self.set("paused", "Paused after current work.") }
                 }
-                self.busy = false; self.refresh()
+                self.busy = false; self.scheduleUpdates(); self.refresh()
                 self.finishQuit()
             } }
             let fd=open(self.folder.appendingPathComponent("coordinator.lock").path,O_CREAT|O_RDWR,0o600)
@@ -178,6 +187,7 @@ final class HistoryIndexer: NSObject {
         catch { set("failed", "Indexing stopped. Could not save settings. Check available space.") }
     }
     private func requestStop() {
+        timer.cancel()
         stateLock.lock()
         stop = true
         stateLock.unlock()
