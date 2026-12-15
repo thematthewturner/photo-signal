@@ -83,6 +83,13 @@ private struct IndexerCard: View {
             }
             Text(info.message).lineLimit(3).font(.callout).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, minHeight: 45, alignment: .leading).help(info.message)
+            Button { perform(.single) } label: {
+                Label("Index one new photo", systemImage: "photo.badge.plus")
+                    .frame(maxWidth: .infinity)
+            }.buttonStyle(.borderedProminent).controlSize(.large).tint(.indigo)
+                .disabled(active || preview || info.draining)
+            Text("Recent photos · 1 paid Fireworks request max")
+                .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button { perform(.library) } label: {
                     Label("Library", systemImage: "square.grid.2x2").frame(maxWidth: .infinity)

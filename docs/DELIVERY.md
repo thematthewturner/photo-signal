@@ -168,3 +168,9 @@ The synthetic UI test opened a 50,000-entry month, scrolled to a second page, ch
 ## Saved reports and current activity
 
 The percentage is the displayed month’s saved count divided by its total, rounded to a whole percentage. It is independent of the current worker state. The menu, tooltip and dashboard label the saved monthly report with its own timestamp. The activity label comes from the coordinator. Missing or malformed timestamps never default to the launch time. Offline tests cover paused, watching, scanning, indexing and draining states, both timestamp formats and absent reports. The signed popover rendered in preview mode.
+
+### One-photo menu action
+
+Click the stacked-photo icon and choose **Index one new photo**. This checks recent months, including months with unchanged fingerprints. Preparing a month can update local metadata and download missing previews from iCloud. The action allows up to one paid Fireworks preview request under the existing cumulative cap. It returns to Pause after a save, an error, or exhausting eligible photos. It does not schedule Watch or Backfill. Reopen the menu for status, then refresh the corresponding month in Library.
+
+The release worker test used two synthetic records and three invocations. Monthly progress, attempts and mock dispatch counts showed one new request, one more, then zero. Both assets had local metadata after the first pass. The signed offline popover rendered, native and UI checks passed, and all 41 Python tests passed. The user-authorized Indexer replacement was backed up and relaunched paused. A live classification has not been verified.

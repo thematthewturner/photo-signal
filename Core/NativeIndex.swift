@@ -2,7 +2,7 @@ import Foundation
 import SQLite3
 
 package enum BatchPhase: String, Sendable {
-    case complete, paused
+    case complete, paused, singleSaved
     case gaps = "complete_with_gaps"
     case more = "batch_complete"
     case review = "attention_required"
@@ -150,7 +150,7 @@ package enum NativeIndex {
         }
     }
 
-    private static func report(_ ledger: IndexLedger, phase: String, people: Bool, reused: Int) throws -> [String:Int] {
+    private static func report(_ ledger: IndexLedger, phase: String, people: Bool, reused: Int, limit: Int = 100) throws -> [String:Int] {
         var counts: [String:Int] = [:]
         try ledger.store.execute("SELECT status,count(*) FROM jobs WHERE active=1 GROUP BY status") { row in
             guard let key = Store.text(row, 0) else { throw CatalogIssue.invalid }
@@ -160,7 +160,7 @@ package enum NativeIndex {
             "phase":phase, "month":ledger.directory.lastPathComponent, "model":ledger.contract.model, "counts":counts,
             "total":counts.values.reduce(0,+), "heartbeat_at":Date().ISO8601Format(), "reused_results":reused,
             "people":["status":people ? "complete" : "unavailable"], "batch_new_requests":ledger.batchCount,
-            "global_budget_usd":35, "budget_usd":35, "concurrency":1, "batch_limit":100
+            "global_budget_usd":35, "budget_usd":35, "concurrency":1, "batch_limit":limit
         ]
         try ledger.store.execute("""
             SELECT count(*),coalesce(sum(cost),0),coalesce(sum(CASE WHEN cost IS NULL THEN reservation ELSE 0 END),0),
@@ -176,8 +176,9 @@ package enum NativeIndex {
     }
 
     package static func run(base: URL, month: String, contract: IndexContract, transport: (any ModelTransport)? = nil,
-                            authorized: @Sendable () -> Bool) async throws -> BatchPhase {
+                            singleRequest: Bool = false, authorized: @Sendable () -> Bool) async throws -> BatchPhase {
         let ledger = try IndexLedger(base: base, month: month, contract: contract)
+        let limit = singleRequest ? 1 : 100
         let source = base.appendingPathComponent("sandbox-cache/" + month)
         let manifest = try Data(contentsOf: source.appendingPathComponent("manifest.jsonl"))
         let records = try loadRecords(source: source, manifest: manifest)
@@ -186,7 +187,7 @@ package enum NativeIndex {
         let saved = try savedResults(ledger: ledger, records: records)
         try prepare(records, ledger: ledger, catalog: catalog, people: labels, saved: saved)
         func finish(_ phase: BatchPhase) throws -> BatchPhase {
-            _ = try report(ledger, phase: phase.rawValue, people: labels != nil, reused: saved.count)
+            _ = try report(ledger, phase: phase.rawValue, people: labels != nil, reused: saved.count, limit: limit)
             return phase
         }
         if ledger.interrupted { return try finish(.review) }
@@ -198,10 +199,10 @@ package enum NativeIndex {
         var client = transport
         for record in records where waiting.contains(record.input.key(pipeline: contract.pipeline)) {
             guard authorized() else { return try finish(.paused) }
-            if ledger.batchCount == 100 { return try finish(.more) }
+            if ledger.batchCount >= limit { return try finish(.more) }
             guard let free = try FileManager.default.attributesOfFileSystem(forPath: base.path)[.systemFreeSize] as? NSNumber,
                   free.int64Value >= 2_147_483_648 else { throw IndexIssue.lowSpace }
-            _ = try report(ledger, phase: "indexing", people: labels != nil, reused: saved.count)
+            _ = try report(ledger, phase: "indexing", people: labels != nil, reused: saved.count, limit: limit)
             if client == nil { client = try Fireworks() }
             guard let client else { throw ServiceFailure.missingKey }
             let input = record.input
@@ -212,8 +213,9 @@ package enum NativeIndex {
             } catch IndexIssue.budget { return try finish(.budget) }
             catch IndexIssue.consent { return try finish(.paused) }
             catch { return try finish(.review) }
+            if singleRequest { return try finish(.singleSaved) }
         }
-        let counts = try report(ledger, phase: "finishing", people: labels != nil, reused: saved.count)
+        let counts = try report(ledger, phase: "finishing", people: labels != nil, reused: saved.count, limit: limit)
         let gaps = ["unknown","failed","unavailable"].contains { counts[$0, default: 0] > 0 }
         return try finish(gaps || labels == nil ? .gaps : .complete)
     }

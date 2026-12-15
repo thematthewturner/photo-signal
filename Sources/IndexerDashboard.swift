@@ -7,7 +7,7 @@ struct IndexerSnapshot {
     var scope = "Recent photos"
     var message = "Ready when you are."
     var saved = 0, waiting = 0, unavailable = 0, uncertain = 0, failed = 0, total = 0
-    var months = 0, gaps = 0, requests = 0
+    var months = 0, gaps = 0, requests = 0, batchLimit = 100
     var spent = 0.0, held = 0.0
     var running = false, watching = false, draining = false
     var details = ""
@@ -18,7 +18,7 @@ final class IndexerDisplay: ObservableObject {
     @Published var snapshot = IndexerSnapshot()
 }
 
-enum IndexerAction { case watch, resume, backfill, pause, holds, library, files, details }
+enum IndexerAction { case single, watch, resume, backfill, pause, holds, library, files, details }
 
 struct IndexerDashboard: View {
     @ObservedObject var display: IndexerDisplay
@@ -101,7 +101,7 @@ struct IndexerDashboard: View {
                             }
                         }.frame(height: 7).clipShape(Capsule()).accessibilityHidden(true)
                         HStack {
-                            Text("Reported batch  ·  \(data.requests) of 100 requests")
+                            Text("Reported batch  ·  \(data.requests) of \(data.batchLimit) requests")
                                 .font(.callout).foregroundStyle(.secondary)
                             Spacer()
                             Button("Review holds…") { action(.holds) }
