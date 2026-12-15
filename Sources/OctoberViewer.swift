@@ -2,12 +2,25 @@ import Cocoa
 import Photos
 import WebKit
 
-final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+package final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private var window: NSWindow?
     private var highlightsWindow: NSWindow?
-    private var web: WKWebView?
+    package private(set) var web: WKWebView?
     private var allowed = Set<String>()
-    private let root = CatalogScan.base.appendingPathComponent("october-viewer")
+    private let root: URL
+    private let offlineTransfer: ((String) -> Void)?
+
+    override init() {
+        root = CatalogScan.base.appendingPathComponent("october-viewer")
+        offlineTransfer = nil
+        super.init()
+    }
+
+    package init(fixture: URL, offlineTransfer: @escaping (String) -> Void) {
+        root = fixture
+        self.offlineTransfer = offlineTransfer
+        super.init()
+    }
     private lazy var folder = root
     private var curationSHA256: String?
     private var generation: String?
@@ -63,9 +76,10 @@ final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegat
     }
     private var refreshing = false
 
-    func show() {
+    package func show() {
         if !FileManager.default.fileExists(atPath: published.appendingPathComponent("index.html").path),
            !FileManager.default.fileExists(atPath: root.appendingPathComponent("index.html").path), !refreshing {
+            guard offlineTransfer == nil else { return }
             let runs = (try? FileManager.default.contentsOfDirectory(at: CatalogScan.base.appendingPathComponent("cloud-index"), includingPropertiesForKeys: nil)) ?? []
             if let month = runs.filter({ FileManager.default.fileExists(atPath: $0.appendingPathComponent("run.sqlite").path) }).map({ $0.lastPathComponent }).sorted().last {
                 refreshing = true
@@ -90,6 +104,7 @@ final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegat
         do {
             try readScope()
             let config = WKWebViewConfiguration()
+            if offlineTransfer != nil { config.websiteDataStore = .nonPersistent() }
             config.userContentController.add(self, name: "photoSignal")
             let view = WKWebView(frame: .zero, configuration: config)
             view.navigationDelegate = self
@@ -104,7 +119,7 @@ final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegat
             alert.runModal()
         }
     }
-    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+    package func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         let expected = folder.appendingPathComponent("index.html").standardizedFileURL.path
         decisionHandler(action.request.url?.isFileURL == true && action.request.url?.standardizedFileURL.path == expected ? .allow : .cancel)
     }
@@ -112,12 +127,13 @@ final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegat
         guard let data = try? JSONSerialization.data(withJSONObject: result), let text = String(data: data, encoding: .utf8) else { return }
         web?.evaluateJavaScript("window.nativeAlbumResult(\(text));", completionHandler: nil)
     }
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+    package func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         if message.frameInfo.isMainFrame, message.webView === web,
            message.webView?.url?.standardizedFileURL.path == folder.appendingPathComponent("index.html").standardizedFileURL.path,
            let body = message.body as? [String: Any], body["action"] as? String == "refreshViewer",
            let month = body["month"] as? String, month.range(of: #"^\d{4}-(0[1-9]|1[0-2])$"#, options: .regularExpression) != nil,
            !searching, !creating, !refreshing {
+            guard offlineTransfer == nil else { return }
             refreshing = true
             DispatchQueue.global(qos: .userInitiated).async {
                 var success = false
@@ -161,6 +177,7 @@ final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegat
             let scope = displayedMonth ?? ""
             let mode = body["action"] as? String == "dreamAlbum" ? "album" : "search"
             guard approveTransfer(query: query, mode: mode) else { return }
+            if let offlineTransfer { searching = false; offlineTransfer(mode); return }
             DispatchQueue.global(qos: .userInitiated).async {
                 var response: [String: Any] = ["ok": false, "query": query, "error": "Search interpreter unavailable."]
                 do {
@@ -196,6 +213,7 @@ final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegat
             searching = true
             guard approveTransfer(query: query, mode: "curation", previews: ids.count),
                   let snapshot = generation, let digest = curationSHA256 else { return }
+            if let offlineTransfer { searching = false; offlineTransfer("curation"); return }
             DispatchQueue.global(qos: .userInitiated).async {
                 var response: [String: Any] = ["ok": false, "mode": "curation", "error": "Visual review unavailable. Your selection is unchanged."]
                 do {
@@ -219,7 +237,7 @@ final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegat
             }
             return
         }
-        guard message.frameInfo.isMainFrame, message.webView === web,
+        guard offlineTransfer == nil, message.frameInfo.isMainFrame, message.webView === web,
               message.webView?.url?.standardizedFileURL.path == folder.appendingPathComponent("index.html").standardizedFileURL.path,
               let body = message.body as? [String: Any], body["action"] as? String == "createAlbum",
               let name = body["name"] as? String, let ids = body["ids"] as? [String],

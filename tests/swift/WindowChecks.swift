@@ -51,7 +51,10 @@ import PhotoSignalCore
     Task { @MainActor in
         do {
             if benchmark { try await measureGrid(root: root) }
-            else { try await exerciseLibrary(root: root) }
+            else {
+                try await exerciseLibrary(root: root)
+                try await exerciseTransferReview(root: root)
+            }
         }
         catch { fatalError("Window exercise failed") }
         app.stop(nil)
@@ -415,4 +418,47 @@ import PhotoSignalCore
     try await until("restore month and second page") { reopened.indexPathsForVisibleItems().contains(target) }
     precondition(scale.doubleValue == 240)
     FileHandle.standardError.write(Data("Library position restored across pages\n".utf8))
+}
+
+@MainActor private func exerciseTransferReview(root: URL) async throws {
+    let fixture = root.appendingPathComponent("transfer-fixture")
+    let directory = fixture.appendingPathComponent("published")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let generation = String(repeating: "a", count: 32)
+    let scope: [String: Any] = ["generation": generation, "month": "2000-01", "ids": ["a", "b"],
+                                "curationSHA256": String(repeating: "b", count: 64)]
+    try JSONSerialization.data(withJSONObject: scope).write(to: directory.appendingPathComponent("scope.json"))
+    let html = """
+    <script>
+    window.nativeSearchResult = window.nativeCurationResult = result => {
+        document.title = result.ok ? 'unexpected' : result.mode + ':' + result.error;
+    };
+    </script>
+    """
+    try Data(html.utf8).write(to: directory.appendingPathComponent("index.html"))
+    var transfers: [String] = []
+    let viewer = OctoberViewer(fixture: fixture) { transfers.append($0) }
+    viewer.show()
+    let web = viewer.web!
+    defer {
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "photoSignal")
+        web.window?.close()
+    }
+    try await until("transfer fixture") { web.url != nil && !web.isLoading }
+    for (action, mode) in [("search","search"), ("dreamAlbum","album"), ("curatePhotos","curation")] {
+        let script = """
+        window.webkit.messageHandlers.photoSignal.postMessage({
+            generation:'\(generation)', action:'\(action)', query:'Synthetic', ids:['a','b'], limit:1
+        }); true
+        """
+        let before = transfers
+        dismiss("Cancel")
+        _ = try await web.evaluateJavaScript(script)
+        try await until("cancellation callback") { web.title == mode + ":Cancelled. Nothing sent." }
+        precondition(transfers == before)
+        dismiss("Send")
+        _ = try await web.evaluateJavaScript(script)
+        try await until("offline approval") { transfers == before + [mode] }
+    }
+    FileHandle.standardError.write(Data("WebKit transfer dialogs passed offline\n".utf8))
 }
