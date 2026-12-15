@@ -24,7 +24,20 @@ final class HistoryIndexer: NSObject {
     private let dataLock = NSRecursiveLock()
     private var storedState: [String: Any] = [:]
     private var state: [String:Any] { get {dataLock.lock();defer{dataLock.unlock()};return storedState} set {dataLock.lock();storedState=newValue;dataLock.unlock()} _modify { dataLock.lock(); defer { dataLock.unlock() }; yield &storedState } }
-    private let base = CatalogScan.base
+    private let base: URL
+    private let isolated: Bool
+
+    init(offlineRoot: URL? = nil) {
+        isolated = offlineRoot != nil
+        base = offlineRoot ?? CatalogScan.base
+        super.init()
+    }
+
+    var idleCheckPassed: Bool {
+        isolated && ownsProcessLock && !timer.scheduled && !busy && !consent.active &&
+            mode == "paused" && object(file)["phase"] as? String == "paused" &&
+            !FileManager.default.fileExists(atPath: settingsURL.path)
+    }
     private var folder: URL { base.appendingPathComponent("history") }
     private var file: URL { folder.appendingPathComponent("state.json") }
     private let title = NSMenuItem(title: "Indexer · paused", action: nil, keyEquivalent: "")
@@ -63,6 +76,14 @@ final class HistoryIndexer: NSObject {
         for (label, action) in [("Resume history",#selector(resumeHistory)),("Watch latest photos",#selector(watchLatest)),("Backfill history…",#selector(backfillHistory)),("Pause after current work",#selector(pause)),("Show indexing status",#selector(showStatus)),("Open Photo Signal",#selector(showViewer)),("Open checkpoint files",#selector(openFiles)),("Quit Indexer",#selector(quit))] {
             let entry=NSMenuItem(title:label,action:action,keyEquivalent:"");entry.target=self;menu.addItem(entry)
         }
+        if isolated {
+            menu.removeAllItems()
+            item.button?.isEnabled = false
+            item.button?.title = "Test"
+            statusPopover = IndexerPopover(item: item, menu: menu, display: dashboard, preview: true) { _ in }
+            refresh()
+            return
+        }
         menu.insertItem(holds.item, at: max(0, menu.numberOfItems - 1))
         menu.insertItem(login.menuItem, at: max(0, menu.numberOfItems - 1))
         statusPopover = IndexerPopover(item: item, menu: menu, display: dashboard) { [weak self] action in
@@ -77,7 +98,7 @@ final class HistoryIndexer: NSObject {
     @MainActor @objc private func syncLogin() { login.sync() }
 
     private func start(backfill requested: Bool, single: Bool = false) {
-        guard !busy, mode != "single", !single || mode == "paused", quitCompletion == nil else { return }
+        guard !isolated, !busy, mode != "single", !single || mode == "paused", quitCompletion == nil else { return }
         do {
             try consent.begin(backfill: requested)
             backfill = requested
@@ -136,7 +157,7 @@ final class HistoryIndexer: NSObject {
     private func set(_ phase:String,_ message:String) { state["phase"]=phase;state["message"]=message;save();DispatchQueue.main.async{self.refresh()} }
     private func stopped() -> Bool { stateLock.lock();defer{stateLock.unlock()};return stop }
     @objc func resume() {
-        guard !busy, consent.active, mode == "watching" || mode == "single", quitCompletion == nil else { return }
+        guard !isolated, !busy, consent.active, mode == "watching" || mode == "single", quitCompletion == nil else { return }
         timer.cancel()
         nextScan = Date().addingTimeInterval(900)
         if PHPhotoLibrary.authorizationStatus(for:.readWrite) == .notDetermined {

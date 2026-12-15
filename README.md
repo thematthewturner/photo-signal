@@ -9,7 +9,7 @@ Two macOS apps share one local SQLite catalog:
 | **Photo Signal** | Browse indexed months, inspect previews and metadata, search, ask AI to curate highlights, and create reviewed Photos albums. |
 | **Photo Signal Indexer** | Menu-bar agent for recent-photo watching, explicit history backfills, checkpoints, budget tracking, and graceful pause/quit. |
 
-Hover the menu-bar **Index** icon for live phase, saved/waiting/review counts, and estimated spending plus reserved costs. Click it for controls.
+Click the stacked-photo icon in the menu bar for status, saved counts, estimated spending and controls. The percentage describes the displayed month. Check the activity label and report date to distinguish a running scan from a saved report.
 
 The viewer can be closed while the indexer works. A new indexer installation starts **paused**. Watching scans recent months every 15 minutes while the Mac is awake; backfill runs newest first from a year you choose. Unchanged successful analysis is reused. Failed or ambiguous requests are not automatically charged again.
 
@@ -17,14 +17,13 @@ The viewer can be closed while the indexer works. A new indexer installation sta
 
 Requires macOS 14+, Swift 6 Command Line Tools and Python 3.10+. One SwiftPM package builds both products. The core and entry points use Swift 6. The compatibility target keeps existing windows available during migration. Products and compiler output default to `~/Library/Caches/PhotoSignalBuild`.
 
-Before installation, quit both apps and verify a backup of both bundles, the catalog and saved browser selections. The installer’s previous-bundle copies do not back up catalog data.
+Before replacing a build, pause the Indexer, let active work finish and quit both apps. Verify a separate backup of both bundles, all application data including SQLite sidecars, saved browser selections and startup settings. The installer only backs up app bundles. Keep older agents stopped.
 
 ```sh
-zsh scripts/setup-runtime.sh
 zsh scripts/build-products.sh
 python3 scripts/install-products.py
 open "$HOME/Applications/Photo Signal.app"
-open "$HOME/Applications/Photo Signal Indexer.app" --args --status
+open "$HOME/Applications/Photo Signal Indexer.app"
 ```
 
 To install user-login startup for the indexer:
@@ -39,22 +38,18 @@ This preserves the current pause/watch preference. It does not enable paid index
 python3 scripts/install-products.py --remove-login
 ```
 
-Installation keeps the previous app bundles as `.previous` copies in `~/Applications`. Existing catalog files remain under `~/Library/Application Support/PhotoSignal`. The previous combined prototype may be quit before starting these products; it should not run alongside the indexer.
+The installer checks both staged signatures and bundle identifiers before replacing either app. It prints the location of the previous pair under `~/Applications/.PhotoSignal-previous-*/original`. Existing catalog files stay under `~/Library/Application Support/PhotoSignal`. If interrupted, quit both products before rerunning the installer. It checks for an unfinished switch, attempts to restore the previous pair and stops for verification. Keep the prior generation and all billing history. See [delivery and recovery notes](docs/DELIVERY.md) before any rollback.
+
+The native viewer and Indexer run without a Python environment or manual snapshot command. The optional compatibility tools still use `zsh scripts/setup-runtime.sh`.
 
 ## First run
 
-1. Open Photo Signal Indexer and choose **Watch latest photos**, or **Backfill history…** for older years.
-2. Approve macOS Photos access for the indexer. The viewer needs its own Photos permission when creating albums.
-3. The Fireworks API credential must exist in your login Keychain as generic-password service `photosignal-fireworks`. Use Photo Signal → Settings → Save to Keychain or Keychain Access; do not paste credentials into the repo, terminal history or an issue.
-4. Open Photo Signal to browse. Use the indexed-month picker and **Refresh snapshot** to see new results. On a brand-new catalog, complete the first indexed month and build its snapshot with the command below.
-
-```sh
-"$HOME/Library/Application Support/PhotoSignal/benchmark-venv/bin/python" scripts/build_october_viewer.py --month YYYY-MM
-```
-
-The app builds an initial snapshot from the newest available indexed month automatically; the command above is also available for diagnostics.
-
-The script/folder retain their prototype names for compatibility; the viewer supports other indexed months. A sparse or partially indexed month shows its successfully saved, current photos only.
+1. Open **Photo Signal**. Choose an indexed month in Library or use the local search field. Use the circular refresh button to reload results. Only current successful records appear.
+2. For paid work, save your Fireworks credential in **Photo Signal → Settings → Save to Keychain**. The service is `photosignal-fireworks`. Keep the key out of source, terminal history and logs.
+3. Open **Photo Signal Indexer**. To test a single photo, click its stacked-photo menu icon and select **Index one new photo**. Grant Photos access if prompted. This may retrieve missing previews from iCloud and sends at most one rendered 768-pixel preview to Fireworks under the cumulative indexing budget. Prior attempts and matching previews are excluded. It returns to Pause even if no eligible recent photo exists.
+4. Reopen the menu for the result. Refresh the indicated month in Library. Use **Watch latest photos** or **Backfill history…** only when you intend to authorize ongoing requests.
+5. In **Highlights**, mark two photos for comparison and select **Compare (2/2)**. Left Arrow, Right Arrow and T record a preference or tie locally. Keeper ratings remain separate.
+6. Choose **Print…** to review 8×10 proofs. Smartcrop runs locally. Optional automatic edits require RawTherapee in Applications. Saving creates a new local folder of ranked sRGB JPEGs. Nothing is ordered or uploaded.
 
 ## Edit the best photos for print
 

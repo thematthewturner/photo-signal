@@ -23,3 +23,9 @@ jobs:
       - name: Verify packaged Indexer stays paused offline
         run: '"$HOME/Library/Caches/PhotoSignalBuild/products/Photo Signal Indexer.app/Contents/MacOS/PhotoSignal" --offline-self-check'
         timeout-minutes: 2
+      - name: Verify signed menu coordinator stays paused on an isolated fixture
+        run: '"$HOME/Library/Caches/PhotoSignalBuild/products/Photo Signal Indexer.app/Contents/MacOS/PhotoSignal" --offline-idle-check'
+        timeout-minutes: 2
+      - name: Sample native Library launch with a synthetic catalog
+        run: python -B scripts/measure_launch.py "$RUNNER_TEMP/PhotoSignalBuild/swift/debug/CoreChecks"
+        timeout-minutes: 5

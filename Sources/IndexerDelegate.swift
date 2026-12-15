@@ -38,6 +38,28 @@ final class IndexerDelegate: NSObject, NSApplicationDelegate {
         dispatchMain()
     }
     let app = NSApplication.shared
+    if CommandLine.arguments.contains("--offline-idle-check") {
+        app.setActivationPolicy(.accessory)
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        do {
+            try fm.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions:0o700])
+        } catch { exit(2) }
+        let coordinator = HistoryIndexer(offlineRoot: root)
+        coordinator.install()
+        let duration = CommandLine.arguments.contains("--half-hour") ? 1820.0 : 2.0
+        guard coordinator.idleCheckPassed else { exit(3) }
+        print("Isolated Indexer paused")
+        fflush(stdout)
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
+            guard coordinator.idleCheckPassed else { exit(4) }
+            do { try fm.removeItem(at: root) } catch { exit(5) }
+            print("Isolated Indexer stayed paused")
+            exit(0)
+        }
+        app.run()
+        exit(6)
+    }
     if CommandLine.arguments.contains("--preview-dashboard") {
         app.setActivationPolicy(.accessory)
         let display = IndexerDisplay()
