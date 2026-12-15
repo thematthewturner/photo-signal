@@ -3,7 +3,7 @@ import CoreGraphics
 import ImageIO
 import CryptoKit
 
-package enum PrintFailure: Error { case dimensions, undersized, invalidFace, allocation, profile, corrupt, duplicate }
+package enum PrintFailure: Error { case dimensions, undersized, invalidFace, allocation, profile, corrupt, duplicate, development, composition }
 
 /// Pixel coordinates have a top-left origin. The source must already be upright.
 package struct PrintFrame: Sendable {
@@ -12,7 +12,7 @@ package struct PrintFrame: Sendable {
     package var bordered: Bool { canvas.size != crop.size }
     package var belowOptimal: Bool { min(canvas.width, canvas.height) < 2000 }
 
-    package init(width: Int, height: Int, faces: [CGRect], fit: Bool = false) throws {
+    package init(width: Int, height: Int, faces: [CGRect], fit: Bool = false, center: CGPoint? = nil) throws {
         guard (1...32000).contains(width), (1...32000).contains(height) else { throw PrintFailure.dimensions }
         guard min(width, height) >= 800 else { throw PrintFailure.undersized }
         let source = CGRect(x: 0, y: 0, width: width, height: height)
@@ -20,8 +20,9 @@ package struct PrintFrame: Sendable {
         else { throw PrintFailure.invalidFace }
         let (across, down) = width > height ? (5, 4) : (4, 5)
         let unit = min(width / across, height / down)
-        func offset(_ length: Int, _ span: Int, _ ranges: [(CGFloat,CGFloat)]) -> Int? {
-            let middle = (length - span) / 2
+        if let center, !source.contains(center) { throw PrintFailure.dimensions }
+        func offset(_ length: Int, _ span: Int, _ focus: CGFloat?, _ ranges: [(CGFloat,CGFloat)]) -> Int? {
+            let middle = focus.map { Int(($0 - Double(span)/2).rounded(.toNearestOrEven)) } ?? (length - span) / 2
             for margin in [Int((Double(span) * 0.03).rounded()), 0] {
                 var low = 0, high = length - span
                 for (start, end) in ranges {
@@ -32,8 +33,8 @@ package struct PrintFrame: Sendable {
             }
             return nil
         }
-        if !fit, let x = offset(width, across * unit, faces.map { ($0.minX, $0.maxX) }),
-           let y = offset(height, down * unit, faces.map { ($0.minY, $0.maxY) }) {
+        if !fit, let x = offset(width, across * unit, center?.x, faces.map { ($0.minX, $0.maxX) }),
+           let y = offset(height, down * unit, center?.y, faces.map { ($0.minY, $0.maxY) }) {
             crop = CGRect(x: x, y: y, width: across * unit, height: down * unit)
             canvas = CGRect(origin: .zero, size: crop.size)
         } else {
@@ -49,19 +50,24 @@ package struct PrintFrame: Sendable {
 package struct PrintProof: Sendable {
     package let frame: PrintFrame
     package let jpeg: Data
+    package let edit: PrintDevelopment?
     package let similarity: PrintSimilarity
 
-    package init(image: CGImage, faces: [CGRect], fit: Bool = false) throws {
-        let plan = try PrintFrame(width: image.width, height: image.height, faces: faces, fit: fit)
+    package init(image: CGImage, faces: [CGRect], fit: Bool = false, autoEdit: Bool = false, composition: URL? = nil) throws {
+        let center = try (fit ? nil : composition).map { try PrintComposition.center(image: image, faces: faces, script: $0) }
+        let plan = try PrintFrame(width: image.width, height: image.height, faces: faces, fit: fit, center: center)
         similarity = try PrintSimilarity(image)
         guard let source = image.cropping(to: plan.crop),
               let space = CGColorSpace(name: CGColorSpace.sRGB),
               let bitmap = CGContext(data: nil, width: Int(plan.canvas.width), height: Int(plan.canvas.height),
                                      bitsPerComponent: 8, bytesPerRow: 0, space: space,
                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw PrintFailure.allocation }
+        let translated = faces.map { $0.offsetBy(dx: -plan.crop.minX, dy: -plan.crop.minY) }
+        edit = autoEdit ? try PrintDevelopment(image: source, faces: translated) : nil
+        let developed = try edit?.render(source) ?? source
         bitmap.setFillColor(gray: 1, alpha: 1)
         bitmap.fill(plan.canvas)
-        bitmap.draw(source, in: CGRect(x: floor((plan.canvas.width - plan.crop.width) / 2),
+        bitmap.draw(developed, in: CGRect(x: floor((plan.canvas.width - plan.crop.width) / 2),
                                        y: floor((plan.canvas.height - plan.crop.height) / 2),
                                        width: plan.crop.width, height: plan.crop.height))
         let data = NSMutableData()

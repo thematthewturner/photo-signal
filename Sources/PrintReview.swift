@@ -16,7 +16,7 @@ private enum CurrentRender {
     }
 
     // A serial worker waits for the final current-version render, never a degraded preview.
-    static func proof(_ photo: Photo, network: Bool, fit: Bool) throws -> PrintProof {
+    static func proof(_ photo: Photo, network: Bool, fit: Bool, autoEdit: Bool) throws -> PrintProof {
         let source = try asset(photo)
         let options = PHImageRequestOptions()
         options.version = .current
@@ -56,7 +56,9 @@ private enum CurrentRender {
         guard let rgb = CGColorSpace(name: CGColorSpace.sRGB),
               let cg = context.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: rgb)
         else { throw PrintFailure.allocation }
-        return try PrintProof(image: cg, faces: boxes, fit: fit)
+        let script = Bundle.main.url(forResource: "smartcrop", withExtension: "js")
+        guard fit || script != nil else { throw PrintFailure.composition }
+        return try PrintProof(image: cg, faces: boxes, fit: fit, autoEdit: autoEdit, composition: script)
     }
 }
 
@@ -68,7 +70,11 @@ private enum CurrentRender {
         let cloud = NSButton(checkboxWithTitle: "Allow iCloud downloads for this batch", target: nil, action: nil)
         let full = NSButton(checkboxWithTitle: "Fit entire frames with white borders", target: nil, action: nil)
         let deduplicate = NSButton(checkboxWithTitle: "Skip near duplicates of saved prints", target: nil, action: nil)
-        let stack = NSStackView(views: [cloud,full,deduplicate])
+        let edit = NSButton(checkboxWithTitle: "Auto edit with RawTherapee", target: nil, action: nil)
+        edit.isEnabled = PrintDevelopment.available
+        edit.toolTip = edit.isEnabled ? "Adjust tone, color and sharpness locally before proofing." :
+            "Requires RawTherapee in Applications."
+        let stack = NSStackView(views: [cloud,full,deduplicate,edit])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.frame.size = stack.fittingSize
@@ -95,6 +101,7 @@ private enum CurrentRender {
         var hashes = Set<Data>()
         var saved = PrintSimilarity.Saved()
         var bordered = 0, belowOptimal = 0, duplicates = 0
+        let autoEdit = edit.state == .on
         let skipMatches = deduplicate.state == .on
         var report = [String]()
         let network = cloud.state == .on, fit = full.state == .on
@@ -105,11 +112,15 @@ private enum CurrentRender {
                     guard try library.reviewedPhotos(month: photo.month, ids: [photo.id]) == [photo] else {
                         throw RenderIssue.changed
                     }
-                    return try autoreleasepool { try CurrentRender.proof(photo, network: network, fit: fit) }
+                    return try autoreleasepool { try CurrentRender.proof(photo, network: network, fit: fit, autoEdit: autoEdit) }
                 }.value
                 let frame = proof.frame
-                let detail = "\(Int(frame.canvas.width)) × \(Int(frame.canvas.height)) · " +
+                var detail = "\(Int(frame.canvas.width)) × \(Int(frame.canvas.height)) · " +
                     (frame.bordered ? "White border" : "Crop") + (frame.belowOptimal ? " · Below optimal" : " · Optimal")
+                if let adjustment = proof.edit {
+                    detail += String(format: " · RawTherapee %+.2f EV", adjustment.exposure)
+                    if adjustment.denoise { detail += " · Mild noise reduction" }
+                }
                 let match = saved.matchingRank(proof.similarity, date: photo.date)
                 if let match, skipMatches {
                     duplicates += 1
@@ -143,6 +154,8 @@ private enum CurrentRender {
                 if frame.belowOptimal { belowOptimal += 1 }
                 report.append("\(rank) saved · " + detail)
             } catch PrintFailure.duplicate { duplicates += 1; report.append("\(rank) skipped · duplicate") }
+            catch PrintFailure.composition { report.append("\(rank) skipped · Smartcrop unavailable. Try full-frame fit.") }
+            catch PrintFailure.development { report.append("\(rank) skipped · RawTherapee edit failed") }
             catch PrintFailure.undersized { report.append("\(rank) skipped · below minimum resolution") }
             catch RenderIssue.timedOut { report.append("\(rank) skipped · request timed out") }
             catch RenderIssue.changed { report.append("\(rank) skipped · changed or inaccessible") }

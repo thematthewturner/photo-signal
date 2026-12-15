@@ -222,3 +222,11 @@ worker=$!
 sleep 2
 "$W/measure_idle" "$worker" 1800 && wait "$worker"
 ```
+
+### Print composition and optional development
+
+The signed viewer bundles the MIT-licensed smartcrop.js 2.0.5 from the existing locked print dependency, including its license header. JavaScriptCore runs the hash-checked script on a local 384-pixel preview with detected face boosts. Face constraints override composition. White fit bypasses Smartcrop. Neither Node nor a network connection is needed for composition.
+
+Choose Auto edit with RawTherapee to develop the cropped image before adding borders. This optional control requires the RawTherapee app in Applications. Local PNG and TIFF intermediates use a private temporary folder, removed on normal return or error. The correction uses bounded exposure, neutral color, tone, sharpening and conditional noise reduction. Review each proof before saving. Keep the existing CLI for custom per-rank profiles. Resampling and color management can differ from Pillow. Bitwise parity and personal-photo results have not been verified.
+
+Release CoreChecks --rawtherapee passed using the local renderer on synthetic images. Tests covered off-center composition, altered script rejection, face safety, exposure limits, actual brightness change, white border retention and verified sRGB JPEG output. Both signed products, native UI, 42 Python tests and offline Indexer checks passed. The viewer resource matched the pinned script. No live prints were generated.
