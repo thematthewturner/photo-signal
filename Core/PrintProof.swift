@@ -49,9 +49,11 @@ package struct PrintFrame: Sendable {
 package struct PrintProof: Sendable {
     package let frame: PrintFrame
     package let jpeg: Data
+    package let similarity: PrintSimilarity
 
     package init(image: CGImage, faces: [CGRect], fit: Bool = false) throws {
         let plan = try PrintFrame(width: image.width, height: image.height, faces: faces, fit: fit)
+        similarity = try PrintSimilarity(image)
         guard let source = image.cropping(to: plan.crop),
               let space = CGColorSpace(name: CGColorSpace.sRGB),
               let bitmap = CGContext(data: nil, width: Int(plan.canvas.width), height: Int(plan.canvas.height),

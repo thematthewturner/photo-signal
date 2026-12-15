@@ -67,7 +67,8 @@ private enum CurrentRender {
         setup.informativeText = "Read current full-resolution versions from Photos. Review each 8×10 proof before writing a local sRGB JPEG. No uploads, orders or edits to Photos."
         let cloud = NSButton(checkboxWithTitle: "Allow iCloud downloads for this batch", target: nil, action: nil)
         let full = NSButton(checkboxWithTitle: "Fit entire frames with white borders", target: nil, action: nil)
-        let stack = NSStackView(views: [cloud,full])
+        let deduplicate = NSButton(checkboxWithTitle: "Skip near duplicates of saved prints", target: nil, action: nil)
+        let stack = NSStackView(views: [cloud,full,deduplicate])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.frame.size = stack.fittingSize
@@ -92,6 +93,9 @@ private enum CurrentRender {
                                                      attributes: [.posixPermissions: 0o700])
         } catch { message("Cannot create print folder", "Choose a writable destination."); return }
         var hashes = Set<Data>()
+        var saved = PrintSimilarity.Saved()
+        var bordered = 0, belowOptimal = 0, duplicates = 0
+        let skipMatches = deduplicate.state == .on
         var report = [String]()
         let network = cloud.state == .on, fit = full.state == .on
         for (offset, photo) in photos.enumerated() {
@@ -106,9 +110,16 @@ private enum CurrentRender {
                 let frame = proof.frame
                 let detail = "\(Int(frame.canvas.width)) × \(Int(frame.canvas.height)) · " +
                     (frame.bordered ? "White border" : "Crop") + (frame.belowOptimal ? " · Below optimal" : " · Optimal")
+                let match = saved.matchingRank(proof.similarity, date: photo.date)
+                if let match, skipMatches {
+                    duplicates += 1
+                    report.append("\(rank) skipped · near duplicate of rank \(match)")
+                    continue
+                }
+                let warning = match.map { "\nSimilar to saved rank \($0). Check before saving." } ?? ""
                 let alert = NSAlert()
                 alert.messageText = "Print \(rank) of \(photos.count)"
-                alert.informativeText = detail + "\nCheck the edges and faces before saving."
+                alert.informativeText = detail + warning + "\nCheck the edges and faces before saving."
                 guard let image = NSImage(data: proof.jpeg) else { throw PrintFailure.corrupt }
                 let preview = NSImageView(frame: NSRect(x: 0, y: 0, width: 480, height: 380))
                 preview.image = image
@@ -127,14 +138,18 @@ private enum CurrentRender {
                     try proof.publish(rank: rank, folder: directory, hashes: &updated)
                     return updated
                 }.value
+                saved.record(proof.similarity, rank: rank, date: photo.date)
+                if frame.bordered { bordered += 1 }
+                if frame.belowOptimal { belowOptimal += 1 }
                 report.append("\(rank) saved · " + detail)
-            } catch PrintFailure.duplicate { report.append("\(rank) skipped · duplicate") }
+            } catch PrintFailure.duplicate { duplicates += 1; report.append("\(rank) skipped · duplicate") }
             catch PrintFailure.undersized { report.append("\(rank) skipped · below minimum resolution") }
             catch RenderIssue.timedOut { report.append("\(rank) skipped · request timed out") }
             catch RenderIssue.changed { report.append("\(rank) skipped · changed or inaccessible") }
             catch RenderIssue.unavailable { report.append("\(rank) skipped · render unavailable") }
             catch { report.append("\(rank) failed · check source and destination") }
         }
+        report.insert("\(bordered) bordered · \(belowOptimal) below optimal · \(duplicates) duplicates skipped\n", at: 0)
         message("Saved \(hashes.count) of \(photos.count) prints", report.joined(separator: "\n"), folder: directory)
     }
 
