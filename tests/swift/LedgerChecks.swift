@@ -8,7 +8,8 @@ private let sample = IndexInput(asset: "sample", version: "1", preview: "fixture
 
 func crashLedgerChild(root: URL) throws {
     let ledger = try IndexLedger(base: root, month: "2000-02", contract: contract)
-    _ = try ledger.reserve(sample) { true }
+    let interrupted = IndexInput(asset: "interrupted", version: "1", preview: "interrupted-hash", path: "unit", sample: "2")
+    _ = try ledger.reserve(interrupted) { true }
     kill(getpid(), SIGKILL)
 }
 
@@ -86,7 +87,11 @@ func checkLedger(root: URL) throws {
         let ledger = try IndexLedger(base: root, month: "2000-03", contract: contract)
         try expect(.busy) { _ = try review.requests() }
         precondition(ledger.totals.held == pending[0].nanodollars)
-        let other = IndexInput(asset: "sample", version: "1", preview: "changed", path: "unit", sample: "2")
+        let interruptedInput = IndexInput(asset: "interrupted", version: "2", preview: "different", path: "unit", sample: "2")
+        try expect(.review) { _ = try ledger.reserve(interruptedInput) { true } }
+        let copy = IndexInput(asset: "copy", version: "2", preview: "fixture", path: "unit", sample: "2")
+        try expect(.review) { _ = try ledger.reserve(copy) { true } }
+        let other = IndexInput(asset: "sample", version: "2", preview: "changed", path: "unit", sample: "2")
         try expect(.review) { _ = try ledger.reserve(other) { true } }
         try expect(.review) { _ = try ledger.reserve(sample) { true } }
         let new = IndexInput(asset: "other", version: "1", preview: "new", path: "unit", sample: "3")
@@ -119,7 +124,7 @@ func checkLedger(root: URL) throws {
         fatalError("Missing billing checkpoint accepted")
     } catch CatalogIssue.missing {}
     try FileManager.default.moveItem(at: moved, to: guardFile)
-    mutate(db, "INSERT INTO attempts(status,cost,reservation) VALUES('success',34.99,0)")
+    mutate(db, "INSERT INTO attempts(job_id,status,cost,reservation) SELECT job_id,'success',34.99,0 FROM jobs LIMIT 1")
     do {
         let ledger = try IndexLedger(base: root, month: "2000-04", contract: contract)
         let fresh = IndexInput(asset: "last", version: "1", preview: "last", path: "unit", sample: "4")

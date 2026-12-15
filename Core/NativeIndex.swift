@@ -126,9 +126,8 @@ package enum NativeIndex {
                 var state = missing ? "unavailable" : (prior == nil ? "waiting" : "success")
                 if !missing && prior == nil {
                     let unverified = try catalog.db.integer("""
-                        SELECT EXISTS(SELECT 1 FROM semantic_metadata WHERE input_sha256=? OR
-                        (asset_id=? AND source_modified_at IS ?))
-                        """, [.text(input.preview),.text(input.asset),.optional(input.version)])
+                        SELECT EXISTS(SELECT 1 FROM semantic_metadata WHERE input_sha256=? OR asset_id=?)
+                        """, [.text(input.preview),.text(input.asset)])
                     if unverified == 1 || ledger.requiresReview(input) { state = "unknown" }
                 }
                 try ledger.store.execute("""

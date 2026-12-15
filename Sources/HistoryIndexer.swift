@@ -17,7 +17,7 @@ final class HistoryIndexer: NSObject {
     private var mode: String { get { stateLock.lock(); defer { stateLock.unlock() }; return storedMode } set { stateLock.lock(); storedMode = newValue; stateLock.unlock() } }
     private var storedBackfill = false
     private var backfill: Bool { get { stateLock.lock(); defer { stateLock.unlock() }; return storedBackfill } set { stateLock.lock(); storedBackfill = newValue; stateLock.unlock() } }
-    private var settingsURL: URL { folder.appendingPathComponent("settings.json") }
+    private var settingsURL: URL { folder.appendingPathComponent("new-items-consent-v1.json") }
     private var nextScan = Date.distantPast
     private var stop = true
     private let stateLock = NSLock()
@@ -53,7 +53,7 @@ final class HistoryIndexer: NSObject {
         backfill = settings.backfill
         state = object(file)
         if state.isEmpty { state = ["phase":"ready", "message":"Ready to index older photos. $35 cap · batches of 100 · one request at a time.", "downloads":true, "cap":35.0, "completed_months":[], "gaps":[]] }
-        state["phase"] = "paused"; state["message"] = "Paused. Choose Watch latest photos or Backfill history from the menu bar."; save()
+        state["phase"] = "paused"; state["message"] = "Paused. Only never-run photos are eligible. Prior attempts and matching previews are excluded."; save()
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.title = "Index"
         item.button?.image = NSImage(systemSymbolName: "photo.on.rectangle.angled", accessibilityDescription: "Photo Signal Indexer")

@@ -100,6 +100,10 @@ func checkBatch(root: URL) async throws {
     let drift = try await index(true)
     let driftCalls = await service.calls
     precondition(drift == .gaps && driftCalls == 1)
+    try prepare(favorite: false, version: "changed")
+    let edited = try await index(true)
+    let editedCalls = await service.calls
+    precondition(edited == .gaps && editedCalls == 1)
     try bytes.write(to: image)
     try prepare(favorite: false, version: "changed")
     let review = try await index(true)

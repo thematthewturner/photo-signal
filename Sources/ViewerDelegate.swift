@@ -70,7 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         else if CommandLine.arguments.contains("--index") { indexLibrary() }
         else if CommandLine.arguments.contains("--search") { showSearch() }
         else if CommandLine.arguments.contains("--profile") { showProfile() }
-        else if FileManager.default.fileExists(atPath: CatalogScan.base.appendingPathComponent("october-viewer/index.html").path) { showOctober() }
+        else { showLibrary() }
         NSApp.activate(ignoringOtherApps: true)
     }
     @objc func showIndexer() {

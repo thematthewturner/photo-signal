@@ -173,14 +173,14 @@ package final class IndexLedger {
                 try verifier.check(entries, month: folder.lastPathComponent)
                 try reader.rows("""
                     SELECT count(*) FROM attempts a LEFT JOIN jobs j ON a.job_id=j.job_id
-                    WHERE j.job_id IS NULL AND (a.status IN ('running','unknown') OR a.cost IS NULL)
+                    WHERE j.job_id IS NULL
                     """) { row in
                     guard sqlite3_column_int64(row, 0) == 0 else { throw CatalogIssue.invalid }
                 }
                 try reader.rows("""
                     SELECT j.asset_id,j.input_sha256 FROM jobs j
-                    WHERE j.status IN ('unknown','running','failed') OR j.job_id IN (
-                        SELECT job_id FROM attempts WHERE cost IS NULL)
+                    WHERE j.status IN ('success','unknown','running','failed') OR j.classification_json IS NOT NULL
+                       OR j.job_id IN (SELECT job_id FROM attempts)
                     """) { row in
                     guard let asset = Store.text(row, 0), let hash = Store.text(row, 1) else { throw CatalogIssue.invalid }
                     blockedAssets.insert(asset)
@@ -282,6 +282,9 @@ package final class IndexLedger {
             try billing.record(attempt, in: store, month: directory.lastPathComponent, settlement: false)
             try saveInventory()
         } catch { failed = true; throw error }
+        // Never dispatch another version or copy of an attempted asset in this batch.
+        quarantinedAssets.insert(input.asset)
+        quarantinedHashes.insert(input.preview)
         active = (attempt, job)
         batchCount += 1
         totals.held += Pricing.reservation
