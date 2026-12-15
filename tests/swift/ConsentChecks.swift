@@ -49,6 +49,7 @@ struct ConsentChecks {
             runWindowChecks(root: root)
             return
         }
+        checkActivity()
         checkFingerprint()
         try checkPrint(root: root)
         try checkHighlights(root: root.appendingPathComponent("highlights"))
@@ -89,4 +90,21 @@ struct ConsentChecks {
             fatalError("Unwritable preferences allowed work")
         } catch { precondition(!broken.active) }
     }
+}
+
+private func checkActivity() {
+    func activity(_ phase: String, _ time: String?, busy: Bool = false, watching: Bool = false,
+                  draining: Bool = false, hasReport: Bool = true) -> IndexActivity {
+        IndexActivity(phase: phase, busy: busy, watching: watching, draining: draining,
+                      hasReport: hasReport, heartbeat: time)
+    }
+    let prior = activity("indexing", "2000-01-02T08:01:02.000000+00:00")
+    precondition(prior.title == "Paused" && prior.reportDate != nil)
+    let scan = activity("scanning", "2000-01-02T08:01:02Z", busy: true)
+    precondition(scan.title == "Scanning" && prior.reportDate == scan.reportDate)
+    precondition(activity("indexing", nil, watching: true).title == "Watching")
+    precondition(activity("indexing", nil, busy: true, draining: true).title == "Pausing")
+    precondition(activity("indexing", nil, busy: true).title == "Indexing")
+    precondition(activity("paused", "invalid").reportLabel.contains("unavailable"))
+    precondition(activity("ready", nil, hasReport: false).reportLabel.contains("No saved"))
 }

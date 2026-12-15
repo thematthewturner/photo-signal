@@ -219,33 +219,35 @@ final class HistoryIndexer: NSObject {
         let spent=totals.reduce(0.0){$0+(($1["calculated_usd"] as? NSNumber)?.doubleValue ?? 0)},reserved=totals.reduce(0.0){$0+(($1["reserved_usd"] as? NSNumber)?.doubleValue ?? 0)}
         let input=totals.reduce(0){$0+(($1["input_tokens"] as? NSNumber)?.intValue ?? 0)},output=totals.reduce(0){$0+(($1["output_tokens"] as? NSNumber)?.intValue ?? 0)}
         let progress=object(base.appendingPathComponent("cloud-index/\(month)/progress.json")),c=progress["counts"] as? [String:Any] ?? [:]
-        let running = busy && !["paused", "watching", "attention_required", "failed", "budget_paused"].contains(phase)
-        let label = running ? "RUNNING" : (phase == "watching" ? "WATCHING — no history running" : (phase == "pausing" ? "PAUSING" : "PAUSED — no indexing running"))
+        let draining = phase == "pausing" || quitCompletion != nil
+        let watching = mode == "watching"
+        let activity = IndexActivity(phase: phase, busy: busy, watching: watching, draining: draining,
+                                     hasReport: !progress.isEmpty, heartbeat: progress["heartbeat_at"] as? String)
+        let label = activity.title
         let scope = backfill ? "History: \(state["backfill_start_year"] as? String ?? "2025") onward" : "Recent photos only"
-        title.title="\(label) · \(month) · \(phase.replacingOccurrences(of: "_", with: " "))"
+        title.title="\(label) · \(month) · \(activity.reportLabel)"
         counts.title="Month: \(c["success"] ?? 0)/\(progress["total"] ?? 0) saved · waiting \(c["waiting"] ?? 0) · unavailable \(c["unavailable"] ?? 0) · uncertain \(c["unknown"] ?? 0) · failed \(c["failed"] ?? 0)"
-        usage.title=String(format:"Total estimated $%.4f + $%.4f reserved / $35 · ",spent,reserved)+"Batch: \(progress["batch_new_requests"] ?? 0)/100 new · month $\(progress["calculated_usd"] ?? 0) · total cap $35"
+        usage.title=String(format:"Total estimated $%.4f + $%.4f reserved / $35 · ",spent,reserved)+"Reported batch: \(progress["batch_new_requests"] ?? 0)/100 new · month $\(progress["calculated_usd"] ?? 0) · total cap $35"
         message.title=String((state["message"] as? String ?? "").prefix(100))
         item.button?.title = ""
-        item.button?.image = NSImage(systemSymbolName: running ? "photo.stack.fill" : "photo.stack",
+        item.button?.image = NSImage(systemSymbolName: busy ? "photo.stack.fill" : "photo.stack",
                                      accessibilityDescription: "Photo Signal Indexer · " + label)
         let needsReview = ["unknown", "failed", "unavailable"].reduce(0) { $0 + ((c[$1] as? NSNumber)?.intValue ?? 0) }
-        let tooltip = "Photo Signal Indexer · \(phase.capitalized)\n\(month): \(c["success"] ?? 0)/\(progress["total"] ?? 0) saved · \(c["waiting"] ?? 0) waiting · \(needsReview) need review\n" + String(format: "Estimated $%.4f + $%.4f reserved / $35", spent, reserved) + "\nClick for status and controls."
+        let tooltip = "Photo Signal Indexer · \(label)\n\(activity.reportLabel)\n\(month): \(c["success"] ?? 0)/\(progress["total"] ?? 0) saved · \(c["waiting"] ?? 0) waiting · \(needsReview) need review\n" + String(format: "Estimated $%.4f + $%.4f reserved / $35", spent, reserved) + "\nClick for status and controls."
         item.button?.toolTip = tooltip
         item.button?.setAccessibilityHelp(tooltip)
         let completed=state["completed_months"] as? [String] ?? [],gaps=state["gaps"] as? [String] ?? []
         let details = "PHOTO SIGNAL INDEXER\n\n\(title.title)\n\(counts.title)\n\(usage.title)\n\n\(state["message"] as? String ?? "")\n\nInput tokens: \(input) · Output tokens: \(output)\nCompleted months: \(completed.count)\nMonths with gaps: \(gaps.joined(separator:", "))\n\n100 new requests per batch · up to \(requestConcurrency) concurrent requests · $35 cumulative indexing cap\nMissing previews download from iCloud. Rendered 768px previews go to Fireworks. Names, dates and GPS stay local. Videos excluded.\n\nClose this window to continue from the menu bar. Pause persists across restarts. Quit drains active requests. Watching checks every 15 minutes while awake. Choose Open at Login to start this app automatically.\n\nSaved monthly telemetry:\n" + (String(data:(try? JSONSerialization.data(withJSONObject:progress,options:[.prettyPrinted,.sortedKeys])) ?? Data(),encoding:.utf8) ?? "—")
         func count(_ key: String) -> Int { (c[key] as? NSNumber)?.intValue ?? 0 }
-        let draining = phase == "pausing" || quitCompletion != nil
-        let watching = mode == "watching"
         dashboard.snapshot = IndexerSnapshot(
-            phase: draining ? "Pausing" : (running ? "Indexing" : (watching ? "Watching" : "Paused")),
+            phase: label,
             month: month == "—" ? "No active month" : month, scope: scope,
             message: state["message"] as? String ?? "", saved: count("success"),
             waiting: count("waiting"), unavailable: count("unavailable"), uncertain: count("unknown"),
             failed: count("failed"), total: (progress["total"] as? NSNumber)?.intValue ?? 0,
             months: completed.count, gaps: gaps.count, requests: (progress["batch_new_requests"] as? NSNumber)?.intValue ?? 0,
-            spent: spent, held: reserved, running: busy, watching: watching, draining: draining, details: details)
+            spent: spent, held: reserved, running: busy, watching: watching, draining: draining, details: details,
+            reportLabel: activity.reportLabel)
     }
     private func run() async throws {
         set("scanning","Reading photo dates to prepare the remaining months…")

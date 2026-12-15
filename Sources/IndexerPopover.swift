@@ -50,6 +50,8 @@ private struct IndexerCard: View {
                 }
                 Spacer()
             }.padding(.horizontal, 8)
+            Label(info.reportLabel, systemImage: "clock")
+                .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 0) {
                 stat("Waiting", info.waiting, .primary)
                 Divider()

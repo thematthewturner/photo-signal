@@ -164,3 +164,7 @@ The private run passed across 229 monthly histories. Each historical job with a 
 The Library saves the unfiltered month, first visible grid index and thumbnail size in library-position-v1.json at scroll end, close or termination. The file excludes photo identifiers, captions and search terms. Reopening restores the grid row by ordinal, so a changed sort order can put a different photo there. A missing month falls back to the latest available month. Corrupt preferences are ignored.
 
 The synthetic UI test opened a 50,000-entry month, scrolled to a second page, changed thumbnail size and closed. After adding a newer month it reopened to the original month with the target visible. Native release, UI, offline signed Indexer and 41 Python checks passed. No live replacement was performed for this change.
+
+## Saved reports and current activity
+
+The percentage is the displayed month’s saved count divided by its total, rounded to a whole percentage. It is independent of the current worker state. The menu, tooltip and dashboard label the saved monthly report with its own timestamp. The activity label comes from the coordinator. Missing or malformed timestamps never default to the launch time. Offline tests cover paused, watching, scanning, indexing and draining states, both timestamp formats and absent reports. The signed popover rendered in preview mode.

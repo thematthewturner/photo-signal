@@ -11,6 +11,7 @@ struct IndexerSnapshot {
     var spent = 0.0, held = 0.0
     var running = false, watching = false, draining = false
     var details = ""
+    var reportLabel = "Saved report · Sample data"
 }
 
 final class IndexerDisplay: ObservableObject {
@@ -64,6 +65,8 @@ struct IndexerDashboard: View {
                             Spacer()
                             Text(data.scope).foregroundStyle(.secondary)
                         }
+                        Label(data.reportLabel, systemImage: "clock")
+                            .font(.callout).foregroundStyle(.secondary)
                         HStack(spacing: 18) {
                             metric("Saved", data.saved.formatted(), mint)
                             metric("Waiting", data.waiting.formatted())
@@ -98,7 +101,7 @@ struct IndexerDashboard: View {
                             }
                         }.frame(height: 7).clipShape(Capsule()).accessibilityHidden(true)
                         HStack {
-                            Text("Monthly reports  ·  \(data.requests) of 100 new requests this batch")
+                            Text("Reported batch  ·  \(data.requests) of 100 requests")
                                 .font(.callout).foregroundStyle(.secondary)
                             Spacer()
                             Button("Review holds…") { action(.holds) }
