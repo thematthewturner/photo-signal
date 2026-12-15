@@ -35,3 +35,7 @@ See DELIVERY.md for measurements, test scope and limitations.
 In Highlights, choose Ratings → Review Legacy Ratings. Select the saved ratings JSON and the exact ranking-review.html page it came from. The app reads embedded data locally without executing page scripts. It shows keeper counts and preferred-frame matches for five scoring methods. Unanswered pairs and ties are excluded from the preference denominator.
 
 Older files identify a comparison by its position. Their version verifies the ordered photo identifiers only. Check the displayed choices against the original page before importing. If you cannot confirm the pairs, choose Import Keepers Only or Cancel. The import uses current indexed versions, retains existing votes, and leaves the source files unchanged. Keep both originals for the technical, warmth and significance labels, which are outside the native keeper model.
+
+## Compatibility viewer refresh
+
+Before the first refresh, export your existing viewer selections using Export Viewer Archive. A new snapshot uses the published subfolder in october-viewer. Old flat files are preserved. If a page is stale after an external refresh, use Refresh in the compatibility viewer before requesting visual picks. The native Library reads the indexed catalog directly.

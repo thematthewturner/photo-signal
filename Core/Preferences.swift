@@ -46,7 +46,8 @@ package struct Diagnostics: Encodable, Sendable {
         let fm = FileManager.default
         runtimeAvailable = fm.isExecutableFile(atPath: base.appendingPathComponent("benchmark-venv/bin/python").path)
         catalogPresent = fm.fileExists(atPath: base.appendingPathComponent("catalog.sqlite").path)
-        snapshotPresent = fm.fileExists(atPath: base.appendingPathComponent("october-viewer/index.html").path)
+        snapshotPresent = fm.fileExists(atPath: base.appendingPathComponent("october-viewer/published/index.html").path)
+            || fm.fileExists(atPath: base.appendingPathComponent("october-viewer/index.html").path)
     }
 
     package func report() throws -> Data {

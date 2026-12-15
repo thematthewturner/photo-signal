@@ -25,7 +25,10 @@ def main():
     ids, query, limit = request['ids'], request['query'], request['limit']
     if not isinstance(ids, list) or not 1 <= len(ids) <= 60 or any(not isinstance(v,str) for v in ids) or len(set(ids)) != len(ids): raise ValueError('Invalid shortlist')
     if not isinstance(query,str) or not 1 <= len(query) <= 1000 or type(limit) is not int or not 1 <= limit <= 25: raise ValueError('Invalid request')
-    data = json.loads((BASE/'curation-data.json').read_text())
+    folder = BASE/'published' if (BASE/'published').exists() else BASE
+    data = json.loads((folder/'curation-data.json').read_text())
+    if data.get('generation', '') != request.get('generation', ''):
+        raise ValueError('Snapshot changed. Refresh before reviewing.')
     by_id = {p['id']:p for p in data['photos']}
     if not set(ids) <= by_id.keys(): raise ValueError('Photo outside viewer scope')
     content = [{'type':'text','text':json.dumps({'request':query,'maximum_photos':limit})}]

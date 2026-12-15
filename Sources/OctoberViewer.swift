@@ -7,13 +7,42 @@ final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegat
     private var highlightsWindow: NSWindow?
     private var web: WKWebView?
     private var allowed = Set<String>()
-    private let folder = CatalogScan.base.appendingPathComponent("october-viewer")
+    private let root = CatalogScan.base.appendingPathComponent("october-viewer")
+    private lazy var folder = root
+    private var generation: String?
+    private var displayedMonth: String?
+    private var published: URL { root.appendingPathComponent("published") }
+
+    private struct Scope: Decodable {
+        let generation: String
+        let month: String
+        let ids: [String]
+    }
+
+    private func readScope() throws {
+        if FileManager.default.fileExists(atPath: published.path) {
+            let scope = try JSONDecoder().decode(Scope.self, from: Data(contentsOf: published.appendingPathComponent("scope.json")))
+            guard scope.generation.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil,
+                  scope.month.range(of: "^[0-9]{4}-(0[1-9]|1[0-2])$", options: .regularExpression) != nil,
+                  Set(scope.ids).count == scope.ids.count else { throw CatalogIssue.invalid }
+            folder = published
+            generation = scope.generation
+            displayedMonth = scope.month
+            allowed = Set(scope.ids)
+        } else {
+            guard generation == nil else { throw CatalogIssue.missing }
+            let data = try Data(contentsOf: root.appendingPathComponent("allowed-assets.json"))
+            allowed = Set(try JSONDecoder().decode([String].self, from: data))
+            displayedMonth = try? String(contentsOf: root.appendingPathComponent("current-month.txt"), encoding: .utf8)
+        }
+    }
     private var creating = false
     private var searching = false
     private var refreshing = false
 
     func show() {
-        if !FileManager.default.fileExists(atPath: folder.appendingPathComponent("index.html").path), !refreshing {
+        if !FileManager.default.fileExists(atPath: published.appendingPathComponent("index.html").path),
+           !FileManager.default.fileExists(atPath: root.appendingPathComponent("index.html").path), !refreshing {
             let runs = (try? FileManager.default.contentsOfDirectory(at: CatalogScan.base.appendingPathComponent("cloud-index"), includingPropertiesForKeys: nil)) ?? []
             if let month = runs.filter({ FileManager.default.fileExists(atPath: $0.appendingPathComponent("run.sqlite").path) }).map({ $0.lastPathComponent }).sorted().last {
                 refreshing = true
@@ -36,8 +65,7 @@ final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegat
         }
         if let window { window.makeKeyAndOrderFront(nil); return }
         do {
-            let bytes = try Data(contentsOf: folder.appendingPathComponent("allowed-assets.json"))
-            allowed = Set(try JSONDecoder().decode([String].self, from: bytes))
+            try readScope()
             let config = WKWebViewConfiguration()
             config.userContentController.add(self, name: "photoSignal")
             let view = WKWebView(frame: .zero, configuration: config)
@@ -80,13 +108,15 @@ final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                 let completed = success
                 DispatchQueue.main.async {
                     self.refreshing = false
-                    if completed, let data = try? Data(contentsOf: self.folder.appendingPathComponent("allowed-assets.json")), let ids = try? JSONDecoder().decode([String].self, from: data) {
-                        self.allowed = Set(ids); self.web?.reload()
+                    if completed, (try? self.readScope()) != nil {
+                        self.web?.loadFileURL(self.folder.appendingPathComponent("index.html"), allowingReadAccessTo: self.folder)
                     } else { self.web?.evaluateJavaScript("window.nativeRefreshResult({error:'Could not rebuild this month. Check the local Python runtime and indexed results.'});", completionHandler: nil) }
                 }
             }
             return
         }
+        guard let payload = message.body as? [String: Any],
+              (payload["generation"] as? String) == generation else { return }
         if message.frameInfo.isMainFrame, message.webView === web,
            message.webView?.url?.standardizedFileURL.path == folder.appendingPathComponent("index.html").standardizedFileURL.path,
            let body = message.body as? [String: Any], body["action"] as? String == "openTop25" {
@@ -105,6 +135,7 @@ final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegat
            let body = message.body as? [String: Any], ["search", "dreamAlbum"].contains(body["action"] as? String ?? ""),
            let query = body["query"] as? String, !query.isEmpty, query.count <= 1000, !searching, !refreshing {
             searching = true
+            let scope = displayedMonth ?? ""
             let mode = body["action"] as? String == "dreamAlbum" ? "album" : "search"
             DispatchQueue.global(qos: .userInitiated).async {
                 var response: [String: Any] = ["ok": false, "query": query, "error": "Search interpreter unavailable."]
@@ -114,7 +145,7 @@ final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                     process.arguments = [Bundle.main.url(forResource: "interpret_search", withExtension: "py")!.path]
                     process.standardInput = input; process.standardOutput = output; process.standardError = FileHandle.nullDevice
                     try process.run()
-                    input.fileHandleForWriting.write(try JSONSerialization.data(withJSONObject: ["query": query, "mode": mode]))
+                    input.fileHandleForWriting.write(try JSONSerialization.data(withJSONObject: ["query": query, "mode": mode, "month": scope]))
                     try input.fileHandleForWriting.close()
                     let data = output.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
                     response = (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? response
@@ -139,6 +170,7 @@ final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegat
            Set(ids).count == ids.count, Set(ids).isSubset(of: allowed),
            let limit = body["limit"] as? Int, (1...25).contains(limit), !searching, !refreshing {
             searching = true
+            let snapshot = generation ?? ""
             DispatchQueue.global(qos: .userInitiated).async {
                 var response: [String: Any] = ["ok": false, "mode": "curation", "error": "Visual review unavailable. Your selection is unchanged."]
                 do {
@@ -147,7 +179,7 @@ final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                     process.arguments = [Bundle.main.url(forResource: "curate_photos", withExtension: "py")!.path]
                     process.standardInput = input; process.standardOutput = output; process.standardError = FileHandle.nullDevice
                     try process.run()
-                    input.fileHandleForWriting.write(try JSONSerialization.data(withJSONObject: ["query": query, "ids": ids, "limit": limit]))
+                    input.fileHandleForWriting.write(try JSONSerialization.data(withJSONObject: ["query": query, "ids": ids, "limit": limit, "generation": snapshot]))
                     try input.fileHandleForWriting.close()
                     let data = output.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
                     response = (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? response
@@ -170,7 +202,7 @@ final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegat
               !ids.isEmpty, ids.count <= allowed.count, Set(ids).count == ids.count, Set(ids).isSubset(of: allowed), !creating, !refreshing else {
             reply(["ok": false, "error": "Invalid album selection."]); return
         }
-        guard let month = try? String(contentsOf: folder.appendingPathComponent("current-month.txt"), encoding: .utf8)
+        guard let month = displayedMonth
         else { reply(["ok": false, "error": "Refresh the current month."]); return }
         creating = true
         Task { @MainActor in
