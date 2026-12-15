@@ -13,6 +13,7 @@ jobs:
       - run: |
           swift build --scratch-path "$RUNNER_TEMP/PhotoSignalBuild/swift" --product CoreChecks
           "$RUNNER_TEMP/PhotoSignalBuild/swift/debug/CoreChecks"
+          python -B scripts/check_exclusions.py --synthetic "$RUNNER_TEMP/PhotoSignalBuild/swift/debug/CoreChecks"
       - run: |
           set -o pipefail
           "$RUNNER_TEMP/PhotoSignalBuild/swift/debug/CoreChecks" --ui-checks 2>&1 | tee "$RUNNER_TEMP/ui-checks.log"

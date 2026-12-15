@@ -4,6 +4,12 @@ import Foundation
 @main
 struct ConsentChecks {
     static func main() async throws {
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--verify-exclusions" {
+            do {
+                try checkExclusions(root: URL(fileURLWithPath: CommandLine.arguments[2]).resolvingSymlinksInPath())
+            } catch { exit(47) }
+            return
+        }
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--verify-history" {
             let root = URL(fileURLWithPath: CommandLine.arguments[2]).resolvingSymlinksInPath()
             guard root.path.hasPrefix(FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/")
