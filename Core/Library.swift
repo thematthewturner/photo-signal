@@ -79,8 +79,8 @@ package struct Library: Sendable {
     }
 
     /// Return only the requested window of display fields. Keep large JSON out of the UI model.
-    package func page(month: String, query: String, favorites: Bool, offset: Int = 0, ids: [String]? = nil, group: String? = nil, filters: LibraryFilters = LibraryFilters()) throws -> [Photo] {
-        guard validMonth(month), offset >= 0, query.count <= 500 else { throw CatalogIssue.invalid }
+    package func page(month: String, query: String, favorites: Bool, offset: Int = 0, ids: [String]? = nil, group: String? = nil, filters: LibraryFilters = LibraryFilters(), limit: Int = 200) throws -> [Photo] {
+        guard validMonth(month), offset >= 0, query.count <= 500, (1...50000).contains(limit) else { throw CatalogIssue.invalid }
         let run = base.appendingPathComponent("cloud-index/\(month)/run.sqlite")
         let catalog = base.appendingPathComponent("catalog.sqlite")
         var photos: [Photo] = []
@@ -117,6 +117,7 @@ package struct Library: Sendable {
                 conditions.append("a.asset_id IN (SELECT asset_id FROM library.search_fts WHERE search_fts MATCH ?)")
                 parameters.append(tokens.map { "\"" + $0 + "\"" }.joined(separator: " AND "))
             } else if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
+            parameters.append(String(limit))
             parameters.append(String(offset))
             try reader.rows("""
                 SELECT a.asset_id,a.created_at,a.favorite,a.width,a.height,j.path,j.input_sha256,
@@ -124,7 +125,7 @@ package struct Library: Sendable {
                 FROM jobs j JOIN library.assets a USING(asset_id)
                 JOIN library.semantic_metadata s USING(asset_id)
                 WHERE \(conditions.joined(separator: " AND "))
-                ORDER BY a.created_at DESC,a.asset_id LIMIT 200 OFFSET ?
+                ORDER BY a.created_at DESC,a.asset_id LIMIT ? OFFSET ?
                 """, parameters: parameters) { row in
                 try Task.checkCancellation()
                 func text(_ index: Int32) -> String {

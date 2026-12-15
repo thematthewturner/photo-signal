@@ -169,6 +169,7 @@ import PhotoSignalCore
     FileHandle.standardError.write(Data("Highlights window visible\n".utf8))
     try await Task.sleep(for: .milliseconds(300))
     gallery.orderOut(nil)
+    try await checkPosition(root: root.appendingPathComponent("position"))
     try await checkHoldMenu(root: root.appendingPathComponent("review-fixture"))
     try await checkStorageBridge(root: root)
     FileHandle.standardError.write(Data("Synthetic Library UI checks passed\n".utf8))
@@ -299,4 +300,42 @@ import PhotoSignalCore
     try await until("retained request list") { controller.item.isEnabled }
     precondition(!close.isValid && decisions == 1)
     FileHandle.standardError.write(Data("Paused Indexer review menu passed\n".utf8))
+}
+
+@MainActor private func checkPosition(root: URL) async throws {
+    try benchmarkLibrary(root: root, seedOnly: true)
+    let position = root.appendingPathComponent("library-position-v1.json")
+    try Data("broken".utf8).write(to: position)
+    func open() -> (LibraryWindow, NSWindow, NSCollectionView, NSSlider) {
+        let existing = Set(NSApp.windows.map(ObjectIdentifier.init))
+        let library = LibraryWindow(base: root)
+        library.show()
+        let window = NSApp.windows.first { $0.title == "Photo Signal" && !existing.contains(ObjectIdentifier($0)) }!
+        let views = controls(window.contentView!)
+        return (library, window, views.compactMap { $0 as? NSCollectionView }.first!,
+                views.compactMap { $0 as? NSSlider }.first!)
+    }
+    let (first, window, grid, zoom) = open()
+    defer { withExtendedLifetime(first) {} }
+    try await until("first position page") { grid.numberOfItems(inSection: 0) >= 200 }
+    precondition(zoom.doubleValue == 186)
+    zoom.doubleValue = 240
+    zoom.sendAction(zoom.action, to: zoom.target)
+    grid.layoutSubtreeIfNeeded()
+    grid.scrollToItems(at: [IndexPath(item: 195, section: 0)], scrollPosition: .top)
+    try await until("second position page") { grid.numberOfItems(inSection: 0) >= 400 }
+    let target = IndexPath(item: 300, section: 0)
+    grid.scrollToItems(at: [target], scrollPosition: .top)
+    try await until("position before close") { grid.indexPathsForVisibleItems().contains(target) }
+    window.close()
+    let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: position)) as! [String:Any]
+    precondition(Set(saved.keys) == ["month","size","index"] && (saved["index"] as! Int) > 200)
+    let later = root.appendingPathComponent("cloud-index/2000-02")
+    try FileManager.default.createDirectory(at: later, withIntermediateDirectories: true)
+    try Data().write(to: later.appendingPathComponent("run.sqlite"))
+    let (second, restored, reopened, scale) = open()
+    defer { restored.close(); withExtendedLifetime(second) {} }
+    try await until("restore month and second page") { reopened.indexPathsForVisibleItems().contains(target) }
+    precondition(scale.doubleValue == 240)
+    FileHandle.standardError.write(Data("Library position restored across pages\n".utf8))
 }

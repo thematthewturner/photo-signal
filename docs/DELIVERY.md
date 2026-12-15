@@ -158,3 +158,9 @@ Release checks verified the signed popover rendered in sample mode, the packaged
 Use `python3 -B scripts/check_exclusions.py --synthetic /path/to/CoreChecks` for CI. On the private Mac only, replace `--synthetic` with a pre-install backup directory under Library/Developer/PhotoSignal/Backups. The helper stages each monthly SQLite file with its sidecars. It never reads the active catalog or supplies a transport. The test opens a new disposable probe month and denies authorization unconditionally.
 
 The private run passed across 229 monthly histories. Each historical job with a recorded attempt, a prior classification or an attempted status was challenged with a new revision and preview, then its preview and available original analysis hash were challenged under a new asset ID. The native reservation gate rejected these requests for review. A new random pair tested the consent or budget boundary. Python and Swift agreed on attempts, spending and holds. The probe month remained empty and every original monthly logical dump matched after testing. This verifies exclusion against the backed-up ledgers. It does not identify photos newly added since the backup or authorize a live scan.
+
+## Library position
+
+The Library saves the unfiltered month, first visible grid index and thumbnail size in library-position-v1.json at scroll end, close or termination. The file excludes photo identifiers, captions and search terms. Reopening restores the grid row by ordinal, so a changed sort order can put a different photo there. A missing month falls back to the latest available month. Corrupt preferences are ignored.
+
+The synthetic UI test opened a 50,000-entry month, scrolled to a second page, changed thumbnail size and closed. After adding a newer month it reopened to the original month with the target visible. Native release, UI, offline signed Indexer and 41 Python checks passed. No live replacement was performed for this change.

@@ -115,6 +115,41 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
     private var generation = UUID()
     private var more = false
     private var month = ""
+
+    private struct Position: Codable, Equatable {
+        var month = ""
+        var index = 0
+        var size = 186.0
+    }
+    private var position = Position()
+    private var restoring: Int?
+    private var browsingMonth = false
+    private var positionURL: URL { base.appendingPathComponent("library-position-v1.json") }
+
+    private func restorePreferences() {
+        guard let attributes = try? positionURL.resourceValues(forKeys: [.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]),
+              attributes.isSymbolicLink == false, attributes.isRegularFile == true,
+              let length = attributes.fileSize, length <= 1024,
+              let bytes = try? Data(contentsOf: positionURL),
+              let saved = try? JSONDecoder().decode(Position.self, from: bytes),
+              (110...320).contains(saved.size), (0...1_000_000).contains(saved.index),
+              saved.month.count == 7 else { return }
+        position = saved
+    }
+
+    @objc private func rememberPosition() {
+        guard browsingMonth, restoring == nil, !photos.isEmpty,
+              let first = grid.indexPathsForVisibleItems().filter({ path in
+                  guard let item = grid.item(at: path) else { return false }
+                  return item.view.frame.intersects(grid.visibleRect)
+              }).map(\.item).min() else { return }
+        let current = Position(month: month, index: first, size: layout.itemSize.width)
+        guard current != position else { return }
+        do {
+            try JSONEncoder().encode(current).write(to: positionURL, options: .atomic)
+            position = current
+        } catch { status.stringValue = "Could not save the Library position." }
+    }
     private let inspectorPreview = NSImageView()
     private let inspectorCaption = NSTextField(wrappingLabelWithString: "Select a photo to see its caption.")
     private let inspectorInfo = NSTextField(labelWithString: "No selection")
@@ -332,6 +367,7 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         self.base = base
         library = Library(base: base)
         super.init()
+        restorePreferences()
         cache.totalCostLimit = 64 * 1024 * 1024
         queue.maxConcurrentOperationCount = 4
         queue.qualityOfService = .userInitiated
@@ -352,7 +388,7 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         search.widthAnchor.constraint(greaterThanOrEqualToConstant: 190).isActive = true
         let refresh = NSButton(image: NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Refresh library")!,
                                target: self, action: #selector(refreshMonths))
-        let zoom = NSSlider(value: 186, minValue: 110, maxValue: 320, target: self, action: #selector(resize(_:)))
+        let zoom = NSSlider(value: position.size, minValue: 110, maxValue: 320, target: self, action: #selector(resize(_:)))
         zoom.setAccessibilityLabel("Thumbnail size")
         zoom.widthAnchor.constraint(equalToConstant: 96).isActive = true
         let printButton = NSButton(title: "Print…", target: self, action: #selector(reviewPrints))
@@ -382,7 +418,7 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
             }
         }
         grid.collectionViewLayout = layout
-        layout.itemSize = NSSize(width: 186, height: 186)
+        layout.itemSize = NSSize(width: position.size, height: position.size)
         layout.minimumInteritemSpacing = 5
         layout.minimumLineSpacing = 5
         layout.sectionInset = NSEdgeInsets(top: 8, left: 20, bottom: 12, right: 20)
@@ -399,6 +435,10 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.documentView = grid
+        let notifications = NotificationCenter.default
+        notifications.addObserver(self, selector: #selector(rememberPosition), name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+        notifications.addObserver(self, selector: #selector(rememberPosition), name: NSWindow.willCloseNotification, object: window)
+        notifications.addObserver(self, selector: #selector(rememberPosition), name: NSApplication.willTerminateNotification, object: NSApp)
         let root = window.contentView!
         window.appearance = NSAppearance(named: .darkAqua)
         window.titlebarAppearsTransparent = true
@@ -525,13 +565,14 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
 
     @objc private func refreshMonths() {
         refreshGroups()
-        let previous = monthPicker.titleOfSelectedItem
+        rememberPosition()
+        let previous = monthPicker.titleOfSelectedItem ?? position.month
         do {
             let months = try library.months()
             monthPicker.removeAllItems()
             monthPicker.addItems(withTitles: months)
-            if let previous, months.contains(previous) { monthPicker.selectItem(withTitle: previous) }
-            reload()
+            if months.contains(previous) { monthPicker.selectItem(withTitle: previous) }
+            reloadMonth(restore: true)
         } catch { status.stringValue = "Could not read the library. Check access and refresh." }
     }
 
@@ -709,6 +750,9 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
                     filters = LibraryFilters()
                     groupFilter = nil
                     organize.title = "Folders & Tags"
+                    rememberPosition()
+                    browsingMonth = false
+                    restoring = nil
                     month = item.month
                     monthPicker.selectItem(withTitle: month)
                     search.stringValue = ""
@@ -734,13 +778,18 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
 
     package func controlTextDidChange(_ obj: Notification) { reload() }
 
-    @objc private func reload() {
+    @objc private func reload() { reloadMonth(restore: false) }
+
+    private func reloadMonth(restore: Bool) {
+        rememberPosition()
         task?.cancel()
         task = nil
         queue.cancelAllOperations()
         generation = UUID()
         month = monthPicker.titleOfSelectedItem ?? ""
         more = !month.isEmpty
+        browsingMonth = more && filters.count == 0 && groupFilter == nil && search.stringValue.isEmpty && favorites.state != .on
+        restoring = restore && browsingMonth && position.month == month && position.index > 0 ? position.index : nil
         reasons.removeAll()
         photos = []
         inspectSelection()
@@ -759,10 +808,11 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         let activeFilters = filters
         let group = groupFilter?.id
         let start = photos.count
+        let limit = restoring.map { min(50000, max(200, $0 - start + 200)) } ?? 200
         loading.startAnimation(nil)
         task = Task { [library, month] in
             let work = Task.detached(priority: .userInitiated) {
-                try library.page(month: month, query: query, favorites: onlyFavorites, offset: start, group: group, filters: activeFilters)
+                try library.page(month: month, query: query, favorites: onlyFavorites, offset: start, group: group, filters: activeFilters, limit: limit)
             }
             do {
                 let page = try await withTaskCancellationHandler(operation: { try await work.value },
@@ -770,9 +820,20 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
                 guard generation == current else { return }
                 let known = Set(photos.map(\.id))
                 photos += page.filter { !known.contains($0.id) }
-                more = page.count == 200 && photos.count > start
+                more = page.count == limit && photos.count > start
                 task = nil
                 grid.insertItems(at: Set((start..<photos.count).map { IndexPath(item: $0, section: 0) }))
+                if let target = restoring {
+                    if target >= photos.count && more {
+                        loadPage()
+                        return
+                    }
+                    restoring = nil
+                    if !photos.isEmpty {
+                        grid.layoutSubtreeIfNeeded()
+                        grid.scrollToItems(at: [IndexPath(item: min(target, photos.count - 1), section: 0)], scrollPosition: .top)
+                    }
+                }
                 status.stringValue = photos.isEmpty ? "No matching photos. Try a different month or clear the filters." :
                     "\(photos.count) photos\(more ? " loaded" : "")    •    Double-click or press Space to inspect"
             } catch {
