@@ -204,3 +204,21 @@ The Indexer's five-second progress timer now exists only during work. Watch uses
 Open Highlights, mark two cards with Compare, then choose Compare (2/2). The selection order determines left and right. Use Left Arrow, Right Arrow or T for a tie. Both current previews must load. The vote stays in keeper-ratings.sqlite, keyed to both identifiers, hashes and revisions. A vote is independent of the individual keeper labels used in training. The individual ratings export does not include votes. Keep the existing HTML reviewer for its comparison reports and JSON workflow. Print selections now retain only unchanged photos across ranking refreshes.
 
 Release tests checked a fresh read, reversed order, tie, duplicate rejection, unavailable frame and preservation of the last valid choice. The synthetic AppKit window loaded two previews, accepted the T shortcut and saved a tie. The offline exporter test preserved votes for two revisions. Native and UI checks, all 42 Python tests and both signed Indexer checks passed. No Photos access or Fireworks call was used.
+
+### Thirty-minute idle samples
+
+On Mac14,2 with macOS 27.2.1, the installed paused Indexer from 10c99e8 ran for 1,800.13 seconds with no coordinator state timestamp change. CPU averaged 0.02518% of one core. The sampler recorded 360 interrupt wakeups, 15 package idle wakeups and 14.48 MiB maximum sampled RSS. The five-second progress timer was still present in that build.
+
+The replacement timer linked alone into a Foundation process ran for 1,800.14 sampled seconds with one synthetic Watch deadline at 900 seconds. Its one-callback assertion passed. CPU averaged 0.00015%, with one interrupt wakeup, zero package idle wakeups and 5.83 MiB maximum sampled RSS. This excludes AppKit and scan work. It does not establish whole-app savings. A full candidate measurement remains open. Use the paused baseline as a provisional regression check, aiming below 0.03% average CPU and below 15 MiB sampled idle RSS on the same hardware after settling. Sampled memory is not a continuous peak.
+
+Compile outside the repository and run only the isolated timer probe with the following commands.
+
+```sh
+W=$(mktemp -d)
+clang -Wall -Wextra -Werror scripts/measure_idle.c -o "$W/measure_idle"
+swiftc -O -package-name PhotoSignal -module-cache-path "$W/modules" Sources/IndexerTimer.swift scripts/IdleWatch.swift -o "$W/offline-watch"
+"$W/offline-watch" &
+worker=$!
+sleep 2
+"$W/measure_idle" "$worker" 1800 && wait "$worker"
+```
