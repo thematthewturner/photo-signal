@@ -39,3 +39,5 @@ Older files identify a comparison by its position. Their version verifies the or
 ## Compatibility viewer refresh
 
 Before the first refresh, export your existing viewer selections using Export Viewer Archive. A new snapshot uses the published subfolder in october-viewer. Old flat files are preserved. If a page is stale after an external refresh, use Refresh in the compatibility viewer before requesting visual picks. The native Library reads the indexed catalog directly.
+
+In the compatibility viewer, refresh an older snapshot before using AI. Album planning can involve two separate charges. The first prompt covers text interpretation. The second shows how many previews would be sent for visual review. Cancelling the second leaves the first request in place.

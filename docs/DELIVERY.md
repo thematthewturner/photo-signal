@@ -272,3 +272,9 @@ The compatibility viewer stages the HTML, allowed identifiers, month, scope and 
 Tests interrupted a synthetic publisher after each file sync, verified the prior complete snapshot, exercised a successful exchange and checked that unrelated usage data survived. Other cases covered stale revisions, mismatched hashes and stale curation. All four snapshot tests also passed against resources extracted from the signed viewer bundle. Native and AppKit checks, the local RawTherapee proof, signed Indexer tests and all 49 Python tests passed.
 
 This covers process interruption. A power failure during filesystem metadata updates has not been simulated. A killed writer can leave private staging files outside the published directory. Files under the older flat layout are retained for recovery. Export browser selections before switching the compatibility page location.
+
+### Compatibility viewer transfer review
+
+The native bridge asks for separate confirmation before text interpretation and visual review. Cancel is the default. Older snapshots remain readable and require a refresh before AI use if the required generation or preview digest is missing. The publisher records a SHA-256 digest of the precise curation file. The viewer passes its pinned digest to the helper, which verifies the same bytes it decodes before reading credentials.
+
+All 50 Python tests passed, including a mocked successful published review and pre-credential rejection of missing or mismatched digests and stale generations. Native release checks, synthetic RawTherapee proof, Library keyboard and accessibility actions, paused Indexer menu, browser archive bridge, offline Indexer and popover checks passed. The new modal buttons have not been driven end to end. No paid request was made.

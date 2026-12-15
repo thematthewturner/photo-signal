@@ -9,11 +9,13 @@ final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegat
     private var allowed = Set<String>()
     private let root = CatalogScan.base.appendingPathComponent("october-viewer")
     private lazy var folder = root
+    private var curationSHA256: String?
     private var generation: String?
     private var displayedMonth: String?
     private var published: URL { root.appendingPathComponent("published") }
 
     private struct Scope: Decodable {
+        let curationSHA256: String?
         let generation: String
         let month: String
         let ids: [String]
@@ -26,6 +28,7 @@ final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                   scope.month.range(of: "^[0-9]{4}-(0[1-9]|1[0-2])$", options: .regularExpression) != nil,
                   Set(scope.ids).count == scope.ids.count else { throw CatalogIssue.invalid }
             folder = published
+            curationSHA256 = scope.curationSHA256
             generation = scope.generation
             displayedMonth = scope.month
             allowed = Set(scope.ids)
@@ -38,6 +41,26 @@ final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegat
     }
     private var creating = false
     private var searching = false
+
+    private func approveTransfer(query: String, mode: String, previews: Int = 0) -> Bool {
+        let visual = previews > 0
+        let ready = generation != nil && (!visual || curationSHA256?.count == 64)
+        if ready {
+            let alert = NSAlert()
+            alert.messageText = visual ? "Send \(previews) previews to Fireworks?" : "Send this request to Fireworks?"
+            let details = visual ? "Your request and \(previews) reduced photo previews" : "Your request, selected month and today’s date"
+            alert.informativeText = "\(details) will be sent for a paid AI request. Viewer charges are separate from the indexing budget.\n\n\(query)"
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Send")
+            if alert.runModal() == .alertSecondButtonReturn { return true }
+        }
+        searching = false
+        let error = ready ? "Cancelled. Nothing sent." : "Refresh this snapshot before using AI."
+        let callback = visual ? "nativeCurationResult" : "nativeSearchResult"
+        let result: [String: Any] = ["ok": false, "mode": mode, "query": query, "error": error]
+        web?.callAsyncJavaScript("window.\(callback)(result)", arguments: ["result": result], in: nil, in: .page, completionHandler: nil)
+        return false
+    }
     private var refreshing = false
 
     func show() {
@@ -137,6 +160,7 @@ final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegat
             searching = true
             let scope = displayedMonth ?? ""
             let mode = body["action"] as? String == "dreamAlbum" ? "album" : "search"
+            guard approveTransfer(query: query, mode: mode) else { return }
             DispatchQueue.global(qos: .userInitiated).async {
                 var response: [String: Any] = ["ok": false, "query": query, "error": "Search interpreter unavailable."]
                 do {
@@ -170,7 +194,8 @@ final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegat
            Set(ids).count == ids.count, Set(ids).isSubset(of: allowed),
            let limit = body["limit"] as? Int, (1...25).contains(limit), !searching, !refreshing {
             searching = true
-            let snapshot = generation ?? ""
+            guard approveTransfer(query: query, mode: "curation", previews: ids.count),
+                  let snapshot = generation, let digest = curationSHA256 else { return }
             DispatchQueue.global(qos: .userInitiated).async {
                 var response: [String: Any] = ["ok": false, "mode": "curation", "error": "Visual review unavailable. Your selection is unchanged."]
                 do {
@@ -179,7 +204,7 @@ final class OctoberViewer: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                     process.arguments = [Bundle.main.url(forResource: "curate_photos", withExtension: "py")!.path]
                     process.standardInput = input; process.standardOutput = output; process.standardError = FileHandle.nullDevice
                     try process.run()
-                    input.fileHandleForWriting.write(try JSONSerialization.data(withJSONObject: ["query": query, "ids": ids, "limit": limit, "generation": snapshot]))
+                    input.fileHandleForWriting.write(try JSONSerialization.data(withJSONObject: ["query": query, "ids": ids, "limit": limit, "generation": snapshot, "curationSHA256": digest]))
                     try input.fileHandleForWriting.close()
                     let data = output.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
                     response = (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? response

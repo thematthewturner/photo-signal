@@ -96,12 +96,13 @@ def render(month, folder, run, catalog):
     ids = [p['id'] for p in photos]
     if len(set(ids)) != len(ids):
         raise ValueError("Duplicate snapshot asset")
+    curation = json.dumps(dict(snapshot=data['snapshot'], generation=generation, photos=review))
     publish(folder, {
-        "curation-data.json": json.dumps(dict(snapshot=data['snapshot'], generation=generation, photos=review)),
+        "curation-data.json": curation,
         "allowed-assets.json": json.dumps(ids),
         "index.html": html,
         "current-month.txt": month,
-        "scope.json": json.dumps(dict(generation=generation, month=month, ids=ids)),
+        "scope.json": json.dumps(dict(generation=generation, month=month, ids=ids, curationSHA256=hashlib.sha256(curation.encode()).hexdigest())),
     })
     print(json.dumps({"photos":len(photos), "bytes":len(html.encode())}))
 

@@ -75,6 +75,7 @@ snap.publish(Path(sys.argv[1]),dict.fromkeys(sys.argv[3:],'new'))
                 snapshot.build('2026-09')
                 scope = json.loads((current/'scope.json').read_text())
                 self.assertEqual(scope['ids'],['a'])
+                self.assertEqual(scope['curationSHA256'],hashlib.sha256((current/'curation-data.json').read_bytes()).hexdigest())
                 self.assertIn(scope['generation'],(current/'index.html').read_text())
                 self.assertEqual(scope['generation'],json.loads((current/'curation-data.json').read_text())['generation'])
                 with closing(cloud_index.open_run(runfolder)) as run, run:
@@ -93,11 +94,14 @@ snap.publish(Path(sys.argv[1]),dict.fromkeys(sys.argv[3:],'new'))
             folder = Path(tmp)
             (folder/'published').mkdir()
             (folder/'published/curation-data.json').write_text('{"generation":"new","photos":[]}')
-            request = io.StringIO(json.dumps(dict(generation="old",ids=["a"],query="test",limit=1)))
-            with mock.patch.object(curate_photos,'BASE',folder), mock.patch.object(sys,'stdin',request), \
-                 mock.patch.object(curate_photos.subprocess,'run') as key, self.assertRaisesRegex(ValueError,"Snapshot changed"):
-                curate_photos.main()
-            key.assert_not_called()
+            import hashlib
+            digest = hashlib.sha256((folder/'published/curation-data.json').read_bytes()).hexdigest()
+            for generation, checksum in [('old',digest), ('new','0'*64), ('new',None)]:
+                request = io.StringIO(json.dumps(dict(generation=generation,curationSHA256=checksum,ids=["a"],query="test",limit=1)))
+                with self.subTest(generation=generation,checksum=checksum), mock.patch.object(curate_photos,'BASE',folder), mock.patch.object(sys,'stdin',request), \
+                     mock.patch.object(curate_photos.subprocess,'run') as key, self.assertRaisesRegex(ValueError,"Snapshot changed"):
+                    curate_photos.main()
+                key.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()

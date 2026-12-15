@@ -104,15 +104,29 @@ class Safety(unittest.TestCase):
                 cloud.run(self.month, 2, 1)
         self.network.assert_not_called()
 
-    def test_payload_and_local_pick_mapping(self):
+    def test_published_pick_mapping(self):
+        self.test_payload_and_local_pick_mapping(published=True)
+
+    def test_payload_and_local_pick_mapping(self, published=False):
+        import hashlib
         uri = 'data:image/jpeg;base64,' + base64.b64encode(preview()).decode()
         candidate = dict(id='PRIVATE-ID', date='PRIVATE-DATE', favorite=True,
                          caption='PRIVATE-CAPTION', quality='PRIVATE-QUALITY', preview=uri)
-        (self.viewer / 'curation-data.json').write_text(json.dumps(dict(snapshot='fixture', photos=[candidate])))
+        folder = self.viewer
+        data = dict(snapshot='fixture', photos=[candidate])
+        request = dict(ids=['PRIVATE-ID'], query='best', limit=1)
+        if published:
+            folder = folder / 'published'
+            folder.mkdir()
+            request['generation'] = data['generation'] = '1'*32
+        raw = json.dumps(data).encode()
+        (folder / 'curation-data.json').write_bytes(raw)
+        if published:
+            request['curationSHA256'] = hashlib.sha256(raw).hexdigest()
         result = {'picks':[dict(id='1', reason='Clear composition')]}
         self.network.side_effect = None
         self.network.return_value = io.BytesIO(json.dumps({'usage':{},'choices':[{'message':{'content':json.dumps(result)}}]}).encode())
-        with mock.patch('sys.stdin', io.StringIO(json.dumps(dict(ids=['PRIVATE-ID'], query='best', limit=1)))):
+        with mock.patch('sys.stdin', io.StringIO(json.dumps(request))):
             curate.main()
         self.assertEqual(json.loads(self.output.getvalue())['picks'][0]['id'], 'PRIVATE-ID')
         self.assertIn('photosignal-fireworks', self.key.call_args.args[0])
