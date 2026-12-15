@@ -26,6 +26,7 @@ struct HighlightsGallery: View {
                 Spacer()
                 Menu("Ratings") {
                     Button("Import Ratings…") { transfer(importing: true) }
+                    Button("Review Legacy Ratings…") { reviewLegacyRatings() }
                     Button("Export Ratings…") { transfer(importing: false) }
                 }.fixedSize().disabled(state.loading || state.transferring)
                 Button("Refresh") { state.generation = UUID() }
@@ -235,6 +236,79 @@ extension HighlightsGallery {
             } catch {
                 result.messageText = importing ? "Import failed. Check the training file and current catalog." :
                     "Export failed. Choose a new writable file."
+            }
+            result.runModal()
+        }
+    }
+}
+
+extension HighlightsGallery {
+    @MainActor private func reviewLegacyRatings() {
+        func choose(_ type: UTType, _ message: String) -> URL? {
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = [type]
+            panel.message = message
+            return panel.runModal() == .OK ? panel.url : nil
+        }
+        guard let ratings = choose(.json, "Choose the ratings JSON exported from the ranking review."),
+              let page = choose(.html, "Choose the exact ranking-review.html used for those ratings.") else { return }
+        state.transferring = true
+        Task { @MainActor in
+            defer { state.transferring = false }
+            let result = NSAlert()
+            do {
+                let archive = try await Task.detached { [library] in
+                    func read(_ url: URL, limit: Int) throws -> Data {
+                        let info = try url.resourceValues(forKeys: [.isRegularFileKey,.fileSizeKey])
+                        guard info.isRegularFile == true, let size = info.fileSize, size <= limit else {
+                            throw CatalogIssue.invalid
+                        }
+                        return try Data(contentsOf: url)
+                    }
+                    return try library.reviewRanking(ratings: read(ratings, limit: 16 << 20),
+                                                     page: read(page, limit: 128 << 20))
+                }.value
+                let review = archive.review
+                let alert = NSAlert()
+                alert.messageText = "Review legacy ratings and frame choices"
+                alert.informativeText = """
+                The photo list matches. The old format cannot verify pair order or photo revisions. Check the choices below against the original page. A checkmark identifies the preferred frame.
+
+                Only keeper ratings and frame choices transfer to current photos. Other labels stay in the original files. Existing choices are preserved.
+                """
+                let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 510, height: 260))
+                scroll.hasVerticalScroller = true
+                let text = NSTextView(frame: scroll.contentView.bounds)
+                text.isEditable = false
+                text.isVerticallyResizable = true
+                text.textContainer?.widthTracksTextView = true
+                text.font = .systemFont(ofSize: 13)
+                text.string = """
+                \(review.count) new keeper ratings · \(review.voteCount) new comparisons
+                \(review.existing + review.existingVotes) already saved
+                \(review.unavailable + review.unavailableVotes + archive.skippedPairs) unavailable · \(review.unrated) unrated
+
+                Original review · Top ten per year
+                \(archive.report)
+
+                \(archive.pairings.joined(separator: "\n\n"))
+                """
+                scroll.documentView = text
+                alert.accessoryView = scroll
+                alert.addButton(withTitle: "Cancel")
+                if review.count > 0 { alert.addButton(withTitle: "Import Keepers Only") }
+                if review.voteCount > 0 { alert.addButton(withTitle: review.count > 0 ? "Import Both" : "Import Comparisons") }
+                let decision = alert.runModal()
+                guard decision == .alertSecondButtonReturn || decision == .alertThirdButtonReturn else { return }
+                let includeVotes = review.count == 0 || decision == .alertThirdButtonReturn
+                let added = try await Task.detached { [library] in
+                    try library.importTraining(review, includeVotes: includeVotes)
+                }.value
+                state.generation = UUID()
+                result.messageText = "Imported \(added) reviewed entries"
+            } catch {
+                result.messageText = "Could not import this review"
+                result.informativeText = "Check that the ratings and original HTML match and that the indexed photos are still available."
             }
             result.runModal()
         }

@@ -120,7 +120,7 @@ extension Library {
                               existing: existing, unversioned: unversioned)
     }
 
-    package func importTraining(_ review: TrainingReview) throws -> Int {
+    package func importTraining(_ review: TrainingReview, includeVotes: Bool = true) throws -> Int {
         let db = try ratingStore()
         return try db.transaction {
             var inserted = 0
@@ -135,6 +135,7 @@ extension Library {
                           .double(pick.features.y),.double(pick.features.z),.int(Int64(rating))])
                 inserted += Int(sqlite3_changes(db.handle))
             }
+            guard includeVotes else { return inserted }
             for (first, second, choice) in review.votes {
                 try Task.checkCancellation()
                 var values = [Store.Value]()

@@ -137,4 +137,42 @@ func checkHighlights(root: URL) throws {
     let learned = try library.highlights(year: "2000", personalized: true)
     precondition(learned.map(\.id) == ["a","b","c"])
     for (pick,expected) in zip(learned,[77.5,48.55,25]) { precondition(abs(pick.score - expected) < 0.00001) }
+    let original = """
+    <script id="data" type="application/json">{"version":"d33b202c020cbde1","photos":[
+      {"id":"a","year":"2000","scores":[90,80,20,50,60]},
+      {"id":"b","year":"2000","scores":[80,70,70,30,60]},
+      {"id":"c","year":"2000","scores":[70,60,10,20,60]}],"pairs":[["b","a"],["a","c"]]}</script>
+    <script>throw new Error("Never execute")</script>
+    """
+    let answers = """
+    {"version":"d33b202c020cbde1","ratings":{"photos":{"a":{"keeper":"No","must":true},"b":{"keeper":"Maybe"}},
+    "pairs":{"0":"b","1":"tie"}}}
+    """
+    func legacyReview(_ json: String, _ html: String) throws -> RankingImport {
+        try library.reviewRanking(ratings: Data(json.utf8), page: Data(html.utf8))
+    }
+    write(ratings, "DELETE FROM ratings; DELETE FROM frame_votes")
+    let archive = try legacyReview(answers, original)
+    precondition(archive.review.count == 2 && archive.review.voteCount == 2 && archive.pairings.count == 2)
+    precondition(archive.report.contains("Warmth proxy · 1/3 keepers · 1/1 preferences matched"))
+    precondition(archive.report.contains("Technical · 1/3 keepers · 0/1 preferences matched"))
+    let onlyKeepers = try library.importTraining(archive.review, includeVotes: false)
+    let pending = try legacyReview(answers, original)
+    precondition(onlyKeepers == 2 && pending.review.count == 0 && pending.review.voteCount == 2)
+    let accepted = try library.importTraining(pending.review)
+    let preferred = try library.frameChoice(ranked[0].photo, ranked[2].photo)
+    let equal = try library.frameChoice(left, right)
+    precondition(accepted == 2 && preferred == .right && equal == .tie)
+    for (json,html) in [
+        (answers.replacingOccurrences(of: "d33b202c020cbde1", with: "other"),original),
+        (answers,original.replacingOccurrences(of: "d33b202c020cbde1", with: "other")),
+        (answers.replacingOccurrences(of: #""0":"b""#, with: #""0":"c""#),original),
+        (answers.replacingOccurrences(of: #""1":"tie""#, with: #""8":"tie""#),original),
+        (answers,original + original)] {
+        do {
+            _ = try legacyReview(json, html)
+            fatalError("Mismatched legacy files accepted")
+        } catch CatalogIssue.invalid {}
+    }
+
 }

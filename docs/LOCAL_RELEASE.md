@@ -29,3 +29,9 @@ Keep both products stopped. After an interrupted installer run, rerun the same i
 If newer work was recorded, do not overwrite the catalog or ledger with an older backup. Preserve both generations. Reconcile all user edits, identifiers, usage records, old charges, and unresolved holds using isolated copies. The reverse exporter creates read-only recovery data. Never point an older paid worker at that output. Keep login startup disabled and paid work paused if the generations disagree. Restoring local databases cannot undo changes already made in Photos.
 
 See DELIVERY.md for measurements, test scope and limitations.
+
+## Older ranking reviews
+
+In Highlights, choose Ratings → Review Legacy Ratings. Select the saved ratings JSON and the exact ranking-review.html page it came from. The app reads embedded data locally without executing page scripts. It shows keeper counts and preferred-frame matches for five scoring methods. Unanswered pairs and ties are excluded from the preference denominator.
+
+Older files identify a comparison by its position. Their version verifies the ordered photo identifiers only. Check the displayed choices against the original page before importing. If you cannot confirm the pairs, choose Import Keepers Only or Cancel. The import uses current indexed versions, retains existing votes, and leaves the source files unchanged. Keep both originals for the technical, warmth and significance labels, which are outside the native keeper model.
