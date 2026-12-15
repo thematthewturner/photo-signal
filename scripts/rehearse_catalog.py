@@ -126,7 +126,7 @@ def ledger_hashes(root):
     return result
 
 
-def rehearse(source, checks, history=False):
+def rehearse(source, checks, history=False, products=None):
     def run(flag, root):
         process = subprocess.run([checks, flag, root], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         if process.returncode:
@@ -175,16 +175,51 @@ def rehearse(source, checks, history=False):
                 from .rollback_copy import reverse_copy
             else:
                 from rollback_copy import reverse_copy
-            recovery = Path(work) / "recovery"
-            reverse_copy(baseline, target, recovery)
-            if inventory(recovery) != before or ledger_hashes(recovery) != hashes:
-                raise ValueError("Recovery differs from baseline")
-            if not (recovery / "READ_ONLY_RECOVERY").is_file() or json.loads(
-                (recovery / "history/settings.json").read_bytes()
-            ) != {"mode": "paused", "backfill": False}:
-                raise ValueError("Unsafe recovery settings")
-            (recovery / "expected.json").write_text(json.dumps(expected))
-            run("--verify-history", recovery)
+            def restore_data(recovery):
+                reverse_copy(baseline, target, recovery)
+                if inventory(recovery) != before or ledger_hashes(recovery) != hashes:
+                    raise ValueError("Recovery differs from baseline")
+                if not (recovery / "READ_ONLY_RECOVERY").is_file() or json.loads(
+                    (recovery / "history/settings.json").read_bytes()
+                ) != {"mode": "paused", "backfill": False}:
+                    raise ValueError("Unsafe recovery settings")
+                (recovery / "expected.json").write_text(json.dumps(expected))
+                run("--verify-history", recovery)
+                if products:
+                    for name in ("keeper-ratings.sqlite", "viewer-usage.sqlite"):
+                        with closing(sqlite3.connect(recovery / name)) as db:
+                            if list(db.iterdump()) != edits[name]:
+                                raise ValueError("Post-upgrade writes changed")
+
+            if products:
+                if __package__:
+                    from .rehearse_products import rehearse as restore_products, LABEL
+                else:
+                    from rehearse_products import rehearse as restore_products, LABEL
+                backup, candidate = products
+                edits = {}
+                # Synthetic post-upgrade changes only in the disposable generation.
+                for name, sql in [
+                    ("keeper-ratings.sqlite", """
+                     CREATE TABLE ratings(asset TEXT,digest TEXT,revision TEXT,technical REAL,
+                       warmth REAL,significance REAL,keeper INTEGER CHECK(keeper BETWEEN 0 AND 2),
+                       PRIMARY KEY(asset,digest,revision));
+                     INSERT INTO ratings VALUES('fixture','digest','revision',1,2,3,2);"""),
+                    ("viewer-usage.sqlite", """
+                     CREATE TABLE requests(id TEXT PRIMARY KEY,created TEXT,model TEXT,kind TEXT,
+                       status TEXT,input INTEGER,output INTEGER,estimated_usd REAL);
+                     INSERT INTO requests VALUES('mock1','t1','offline','search','validated',20,5,0.01);
+                     INSERT INTO requests VALUES('mock2','t2','offline','review','unknown',NULL,NULL,NULL);""")
+                ]:
+                    with closing(sqlite3.connect(target / name)) as db:
+                        db.executescript(sql)
+                        edits[name] = list(db.iterdump())
+                if not restore_products(backup / "Applications", candidate,
+                                        backup / "Library/LaunchAgents" / (LABEL + ".plist"),
+                                        launcher_origin=Path.home() / "Applications", restore_data=restore_data):
+                    raise ValueError("Expected archived launcher")
+            else:
+                restore_data(Path(work) / "recovery")
 
 
 if __name__ == '__main__':
@@ -192,13 +227,18 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('checks', type=Path)
     parser.add_argument("--local-backup", action="store_true")
+    parser.add_argument("--products", nargs=2, type=Path, metavar=("BACKUP", "CANDIDATE"))
     args = parser.parse_args()
+    if args.products and not args.local_backup:
+        parser.error("--products requires --local-backup")
     try:
         if args.local_backup:
             source = Path.home() / "Library/Application Support/PhotoSignalLocal/Backup/Catalog"
             if source.resolve(strict=True) != source:
                 raise ValueError("Unexpected backup path")
-            rehearse(source, args.checks.resolve(strict=True), history=True)
+            rehearse(source, args.checks.resolve(strict=True), history=True, products=args.products)
+            if args.products:
+                print("Signed pair, inert launcher, paused settings and synthetic edits passed together.")
             print("Two private cycles and paused recovery passed with catalog, ledger and spending checks.")
             raise SystemExit(0)
         keep = (Path.home() / 'Documents/PhotoSignal-Keep').resolve(strict=True)

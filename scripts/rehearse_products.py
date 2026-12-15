@@ -56,32 +56,52 @@ def paused_launcher(raw, original, restored):
                                 ProgramArguments=[str(restored / INDEXER), "--background"]))
 
 
-def rehearse(installed, candidate, launcher):
+def rehearse(installed, candidate, launcher, *, restore_data=None, launcher_origin=None):
     if launcher.is_symlink():
         raise ValueError("Unexpected launcher link")
     original = launcher.read_bytes() if launcher.exists() else None
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        archive, active = root / "previous", root / "Applications"
+        archive, generation = root / "previous", root / "active"
+        staging = root / "staging"
+        generation.mkdir()
+        staging.mkdir()
+        active = generation / "Applications"
         baseline = copy_pair(installed, archive)
         if original is not None:
             (archive / "login.archive").write_bytes(original)
         current = copy_pair(candidate, active)
-        active.rename(root / "retained")
-        restored = copy_pair(archive, root / "staging")
-        if restored != baseline or manifest(root / "retained") != current:
+        restored = copy_pair(archive, staging / "Applications")
+        if restored != baseline or manifest(active) != current:
             raise ValueError("Product mismatch")
         if original is not None:
             data = (archive / "login.archive").read_bytes()
             if data != original or launcher.read_bytes() != original:
                 raise ValueError("Login settings changed")
-            inert = root / "login.disabled"
-            inert.write_bytes(paused_launcher(data, installed, active))
+            inert = staging / "login.disabled"
+            inert.write_bytes(paused_launcher(data, launcher_origin or installed, active))
             settings = plistlib.loads(inert.read_bytes())
             if not settings["Disabled"] or settings["RunAtLoad"] or settings["KeepAlive"]:
                 raise ValueError("Unsafe startup")
-        (root / "settings.json").write_text(json.dumps(dict(mode="paused", backfill=False)))
-        (root / "staging").rename(active)
+        paused = dict(mode="paused", backfill=False)
+        if restore_data is not None:
+            restore_data(staging / "Data")
+            if not (staging / "Data/READ_ONLY_RECOVERY").is_file():
+                raise ValueError("Missing offline recovery marker")
+            history = staging / "Data/history"
+            if json.loads((history / "settings.json").read_bytes()) != paused:
+                raise ValueError("Unsafe recovery settings")
+            (history / "new-items-consent-v1.json").write_text(json.dumps(paused))
+        else:
+            (staging / "settings.json").write_text(json.dumps(paused))
+        generation.rename(root / "retained")
+        staging.rename(generation)
+        if manifest(root / "retained/Applications") != current:
+            raise ValueError("Candidate changed")
+        if restore_data is not None:
+            for name in ("settings.json", "new-items-consent-v1.json"):
+                if json.loads((generation / "Data/history" / name).read_bytes()) != paused:
+                    raise ValueError("Unsafe startup after restore")
         for name in PRODUCTS:
             verify(active / name)
         if manifest(active) != baseline or manifest(installed) != baseline:

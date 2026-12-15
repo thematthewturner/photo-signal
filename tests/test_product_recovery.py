@@ -46,3 +46,23 @@ class ProductRecoveryTests(unittest.TestCase):
         self.assertEqual((self.installed / INDEXER).read_bytes(), b"old")
         self.assertEqual((self.candidate / INDEXER).read_bytes(), b"new")
         self.assertEqual(self.login.read_bytes(), self.raw)
+
+    @patch("scripts.rehearse_products.verify")
+    def test_combined_restore_requires_inert_data(self, verify):
+        import json
+
+        def stage(data):
+            self.assertEqual((data.parent.parent / "active/Applications" / INDEXER).read_bytes(), b"new")
+            self.assertEqual((data.parent / "Applications" / INDEXER).read_bytes(), b"old")
+            (data / "history").mkdir(parents=True)
+            if marker:
+                (data / "READ_ONLY_RECOVERY").touch()
+            (data / "history/settings.json").write_text(json.dumps(dict(mode=mode, backfill=False)))
+
+        for marker, mode in [(False, "paused"), (True, "watching")]:
+            with self.assertRaisesRegex(ValueError, "marker|settings"):
+                rehearse(self.installed, self.candidate, self.login, restore_data=stage)
+            self.assertEqual((self.candidate / INDEXER).read_bytes(), b"new")
+            self.assertEqual(self.login.read_bytes(), self.raw)
+        marker, mode = True, "paused"
+        self.assertTrue(rehearse(self.installed, self.candidate, self.login, restore_data=stage))
