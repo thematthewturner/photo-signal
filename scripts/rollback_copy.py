@@ -3,6 +3,7 @@ from contextlib import closing
 import datetime
 import hashlib
 import struct
+import math
 import json
 from pathlib import Path
 import sqlite3
@@ -12,6 +13,34 @@ if __package__:
     from .rehearse_catalog import snapshot_database, reconcile, ledger_hashes
 else:
     from rehearse_catalog import snapshot_database, reconcile, ledger_hashes
+
+
+def viewer_history(root):
+    """Keep uncertain requests as well as responses that failed validation."""
+    path = root / "viewer-usage.sqlite"
+    for suffix in ("", "-wal", "-journal", "-shm"):
+        entry = Path(str(path) + suffix)
+        if entry.is_symlink() or (entry.exists() and not entry.is_file()):
+            raise ValueError("Unsafe viewer usage history")
+        if suffix and entry.exists() and not path.exists():
+            raise ValueError("Incomplete viewer usage history")
+    if not path.exists():
+        return {}
+    records = {}
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        sql = "SELECT id,created,model,kind,status,input,output,estimated_usd FROM requests"
+        for key, created, model, kind, status, inputs, outputs, cost in db.execute(sql):
+            if not all(isinstance(v, str) and v for v in (key, created, model, kind)) or key in records:
+                raise ValueError("Invalid viewer request identity")
+            if status == "unknown":
+                if (inputs, outputs, cost) != (None, None, None):
+                    raise ValueError("Invalid unresolved viewer request")
+            elif (status not in ("received", "validated") or not isinstance(inputs, int)
+                  or inputs <= 0 or not isinstance(outputs, int) or outputs < 0
+                  or not isinstance(cost, (float, int)) or not math.isfinite(cost) or cost < 0):
+                raise ValueError("Invalid viewer usage")
+            records[key] = (created, model, kind, status, inputs, outputs, cost)
+    return records
 
 
 def assert_history(original, latest):
@@ -136,6 +165,9 @@ def reverse_copy(original, latest, destination):
             raise ValueError("Unsafe history")
     guarded = verify_guard(latest, required=verify_guard(original))
     assert_history(original, latest)
+    viewer = viewer_history(latest)
+    if any(viewer.get(key) != row for key, row in viewer_history(original).items()):
+        raise ValueError("Changed viewer request requires reconciliation")
     totals = reconcile(latest)
     history = ledger_hashes(latest)
     with tempfile.TemporaryDirectory(dir=destination.parent) as work:
@@ -156,6 +188,8 @@ def reverse_copy(original, latest, destination):
         if (latest / inventory).exists():
             (stage / inventory).write_bytes((latest / inventory).read_bytes())
         verify_guard(stage, required=guarded)
+        if viewer_history(stage) != viewer:
+            raise ValueError("Viewer usage replay failed")
         export_collections(latest, stage)
         preserve_browser_imports(latest, stage)
         if reconcile(stage) != totals or ledger_hashes(stage) != history:

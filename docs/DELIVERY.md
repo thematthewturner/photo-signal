@@ -178,3 +178,9 @@ The release worker test used two synthetic records and three invocations. Monthl
 ### Library refresh recovery
 
 Refreshing a populated month keeps the current results visible while reading replacement rows. The viewer reselects unchanged photos and keeps the current search. A failed read leaves the previous results visible with a retry message. The synthetic AppKit test selected a search result, moved the fixture catalog offline, verified failure and selection preservation, restored the catalog and refreshed successfully before creating a folder and tag. Release core and UI checks, 41 Python tests and both offline Indexer checks passed. This build was staged separately from the installed apps.
+
+### Viewer usage during offline recovery
+
+The reverse exporter now verifies Library AI requests separately from the monthly Indexer ledgers. Every baseline request must retain its identity, status, token counts and estimated amount. The staged recovery must match all current records, including unresolved requests and responses that failed validation. Changed baseline records require manual reconciliation. An absent record from both supplied generations cannot be detected.
+
+The synthetic post-upgrade test rejected a missing database, a reduced estimate, a deleted unresolved request, a negative estimate and loss of a newly added unresolved request during staging. A clean retry preserved all four fixture rows. All 41 Python tests passed. The recovery remains read-only. This check does not establish a combined app and data rollback or authorize paid execution.

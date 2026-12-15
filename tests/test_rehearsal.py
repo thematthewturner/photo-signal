@@ -116,9 +116,39 @@ class RecoveryTests(unittest.TestCase):
                     INSERT INTO assets VALUES('a');
                     CREATE TABLE collection_items(collection_id,asset_id REFERENCES assets(asset_id));
                 """)
-            for name in ("keeper-ratings.sqlite","viewer-usage.sqlite","hold-review.sqlite", "organization.sqlite"):
+            for name in ("keeper-ratings.sqlite","hold-review.sqlite", "organization.sqlite"):
                 with closing(sqlite3.connect(latest / name)) as db:
                     db.executescript("CREATE TABLE example(x); INSERT INTO example VALUES(1)")
+            usage = "viewer-usage.sqlite"
+            for generation in (original, latest):
+                with closing(sqlite3.connect(generation / usage)) as db:
+                    db.executescript("""
+                        CREATE TABLE requests(id TEXT PRIMARY KEY,created TEXT,model TEXT,kind TEXT,
+                            status TEXT,input INTEGER,output INTEGER,estimated_usd REAL);
+                        INSERT INTO requests VALUES('old','t1','model','search','validated',20,5,0.01);
+                        INSERT INTO requests VALUES('pending','t2','model','review','unknown',NULL,NULL,NULL);
+                    """)
+            with closing(sqlite3.connect(latest / usage)) as db:
+                db.executescript("""
+                    INSERT INTO requests VALUES('new','t3','model','search','received',15,2,0.02);
+                    INSERT INTO requests VALUES('lost','t4','model','review','unknown',NULL,NULL,NULL);
+                """)
+                expected_usage = db.execute("SELECT * FROM requests ORDER BY id").fetchall()
+                for change in ("UPDATE requests SET estimated_usd=0 WHERE id='old'",
+                               "DELETE FROM requests WHERE id='pending'",
+                               "UPDATE requests SET estimated_usd=-1 WHERE id='new'"):
+                    db.execute(change)
+                    db.commit()
+                    with self.assertRaisesRegex(ValueError, "viewer"):
+                        reverse_copy(original, latest, output)
+                    self.assertFalse(output.exists())
+                    db.executemany("INSERT OR REPLACE INTO requests VALUES(?,?,?,?,?,?,?,?)", expected_usage)
+                    db.commit()
+            (latest / usage).rename(root / "saved-usage")
+            with self.assertRaisesRegex(ValueError, "viewer"):
+                reverse_copy(original, latest, output)
+            self.assertFalse(output.exists())
+            (root / "saved-usage").rename(latest / usage)
             archive = latest / "browser-imports-v1/fixture.json"
             archive.parent.mkdir()
             archive.write_text(json.dumps(dict(storage={"photosignal-viewer-2000-01-v2-draft":"sample"},groups=[])))
@@ -130,9 +160,23 @@ class RecoveryTests(unittest.TestCase):
                 reverse_copy(original, latest, output)
             self.assertFalse(output.exists())
             file.write_text(file.read_text().replace("absent","a"))
+            from unittest.mock import patch
+
+            def damaged_snapshot(source, dest):
+                snapshot_database(source, dest)
+                if source.name == usage:
+                    with closing(sqlite3.connect(dest)) as staged, staged:
+                        staged.execute("DELETE FROM requests WHERE id='lost'")
+
+            with patch("scripts.rollback_copy.snapshot_database", side_effect=damaged_snapshot):
+                with self.assertRaisesRegex(ValueError, "Viewer usage replay failed"):
+                    reverse_copy(original, latest, output)
+            self.assertFalse(output.exists())
             reverse_copy(original, latest, output)
             self.assertEqual((output / inventory).read_bytes(), (latest / inventory).read_bytes())
             self.assertTrue((output / guard).is_file())
+            with closing(sqlite3.connect(output / usage)) as db:
+                self.assertEqual(db.execute("SELECT * FROM requests ORDER BY id").fetchall(), expected_usage)
             for sql, undo in [("UPDATE attempts SET cost=0 WHERE id=2","UPDATE attempts SET cost=0.5 WHERE id=2"),
                               ("DELETE FROM attempts WHERE id=3","INSERT INTO attempts VALUES(3,'c','unknown','t3',NULL,1.0)")]:
                 with closing(sqlite3.connect(latest / ledger)) as db:
@@ -152,7 +196,7 @@ class RecoveryTests(unittest.TestCase):
             with closing(sqlite3.connect(output / "catalog.sqlite")) as db:
                 self.assertEqual(db.execute("PRAGMA user_version").fetchone(),(0,))
                 self.assertEqual(db.execute("SELECT asset_id FROM collection_items").fetchall(),[("a",)])
-            for name in ("keeper-ratings.sqlite","viewer-usage.sqlite","hold-review.sqlite", "organization.sqlite"):
+            for name in ("keeper-ratings.sqlite","hold-review.sqlite", "organization.sqlite"):
                 with closing(sqlite3.connect(output / name)) as db:
                     self.assertEqual(db.execute("SELECT * FROM example").fetchall(),[(1,)])
             with closing(sqlite3.connect(latest / ledger)) as db:
