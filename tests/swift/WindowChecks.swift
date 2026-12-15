@@ -149,6 +149,28 @@ import PhotoSignalCore
     grid.selectionIndexPaths = [IndexPath(item: 0, section: 0)]
     controller.collectionView(grid, didSelectItemsAt: grid.selectionIndexPaths)
     precondition(views.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "blue" && !($0 is NSSearchField) })
+    func key(_ target: NSWindow, _ value: String, _ code: UInt16, command: Bool = false) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: command ? .command : [],
+                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: target.windowNumber,
+                         context: nil, characters: value, charactersIgnoringModifiers: value,
+                         isARepeat: false, keyCode: code)!
+    }
+    precondition(window.performKeyEquivalent(with: key(window, "f", 3, command: true)))
+    precondition(search.currentEditor() != nil && search.accessibilityLabel() == "Search this month")
+    precondition(window.makeFirstResponder(grid) && grid.accessibilityLabel() == "Photo grid")
+    let tile = grid.item(at: IndexPath(item: 0, section: 0))!.view
+    precondition(tile.accessibilityRole() == .image && tile.accessibilityLabel()?.contains("blue") == true)
+    precondition(tile.accessibilityLabel()?.contains("Favorite") == true)
+    for method in ["press", "space", "return"] {
+        if method == "press" { precondition(tile.accessibilityPerformPress()) }
+        else { grid.keyDown(with: method == "space" ? key(window, " ", 49) : key(window, "\r", 36)) }
+        try await until("inspection sheet") { window.attachedSheet != nil }
+        let sheet = window.attachedSheet!
+        precondition(!tile.accessibilityPerformPress())
+        precondition(sheet.performKeyEquivalent(with: key(sheet, "\u{1b}", 53)))
+        try await until("keyboard focus restoration") { window.attachedSheet == nil && window.firstResponder === grid }
+    }
+    FileHandle.standardError.write(Data("Library keyboard and accessibility actions passed\n".utf8))
     let refresh = views.compactMap { $0 as? NSButton }.first { $0.toolTip == "Refresh library" }!
     let catalog = root.appendingPathComponent("catalog.sqlite")
     let offline = root.appendingPathComponent("offline.sqlite")
@@ -160,7 +182,7 @@ import PhotoSignalCore
     }
     precondition(grid.numberOfItems(inSection: 0) == 1 && grid.selectionIndexPaths == selection)
     try FileManager.default.moveItem(at: offline, to: catalog)
-    refresh.performClick(nil)
+    precondition(window.performKeyEquivalent(with: key(window, "r", 15, command: true)))
     try await until("refresh recovery") {
         views.compactMap { $0 as? NSTextField }.contains { $0.stringValue.hasPrefix("1 photo") }
     }

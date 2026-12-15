@@ -10,7 +10,7 @@ This pair is for the original Mac. Both apps are ad-hoc signed and require macOS
 
 ## First use
 
-Open Photo Signal to browse successfully indexed months. Use the search field, folder and tag controls, and Space to inspect a selection. Use the circular refresh button after indexing. The native Library needs no manual snapshot. Existing compatibility tools may still require their Python environment.
+Open Photo Signal to browse successfully indexed months. Use the search field, folder and tag controls, and Space to inspect a selection. Command-F focuses search. Command-R refreshes the Library after indexing. Return or Space opens the selected photo. Escape returns to the grid. The native Library needs no manual snapshot. Existing compatibility tools may still require their Python environment.
 
 Click the stacked-photo icon in the menu bar. The percentage reflects a saved month. Check the activity label and report date for current status. Leave the Indexer paused to avoid paid work. Configure Fireworks in Settings only if needed. Never paste a key into a shell or Git.
 

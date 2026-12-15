@@ -246,3 +246,9 @@ The signed Indexer ran with `--offline-idle-check --half-hour` on Mac14,2 with m
 The same signed pair passed the combined private backup rehearsal with two upgrade cycles, catalog and ledger comparisons, independent spending checks, synthetic post-upgrade edits, restored signatures, disabled launcher and paused recovery. This verified copies only. Production app switching and using the older apps with the recovered records remain unverified. CI job 152833054798 was cancelled without step logs. A rerun was requested.
 
 [Candidate CI rerun](https://github.com/thematthewturner/photo-signal/actions/runs/49625783108/job/152865957323) passed, including both packaged Indexer checks and the synthetic launch benchmark.
+
+### Keyboard and accessibility checks
+
+The Library supports Command-F to focus search and Command-R to refresh. Space and Return inspect the first selected grid item in display order. Escape dismisses inspection and restores focus to the grid. An accessibility press inspects the current cell after confirming its index and photo still match. A second activation while the sheet is open is ignored.
+
+The release AppKit test exercised the search focus, refresh recovery, accessible grid, favorite and caption labels, accessibility press, Space, Return, Escape and focus restoration. The synthetic RawTherapee proof, native tests, all 46 Python tests, signed Indexer self-check and popover checks passed. This does not verify spoken VoiceOver output or every control in the application.

@@ -2,6 +2,28 @@ import AppKit
 import SwiftUI
 import PhotoSignalCore
 
+private final class LibraryPanel: NSWindow {
+    var focusSearch: (() -> Void)?
+    var refreshLibrary: (() -> Void)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if attachedSheet == nil, event.type == .keyDown,
+           event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command {
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "f": focusSearch?(); return true
+            case "r": if !event.isARepeat { refreshLibrary?() }; return true
+            default: break
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+private final class PhotoTile: NSView {
+    var inspect: (() -> Bool)?
+    override func accessibilityPerformPress() -> Bool { inspect?() ?? false }
+}
+
 private final class PhotoCell: NSCollectionViewItem {
     static let identifier = NSUserInterfaceItemIdentifier("Photo")
     let image = NSView()
@@ -10,7 +32,7 @@ private final class PhotoCell: NSCollectionViewItem {
     var token = UUID()
 
     override func loadView() {
-        view = NSView()
+        view = PhotoTile()
         view.wantsLayer = true
         view.layer?.cornerRadius = 7
         view.layer?.masksToBounds = true
@@ -18,6 +40,7 @@ private final class PhotoCell: NSCollectionViewItem {
         image.wantsLayer = true
         image.layer?.contentsGravity = .resizeAspectFill
         image.setAccessibilityElement(false)
+        badge.setAccessibilityElement(false)
         badge.font = .systemFont(ofSize: 15, weight: .medium)
         badge.textColor = .white
         badge.shadow = NSShadow()
@@ -39,6 +62,7 @@ private final class PhotoCell: NSCollectionViewItem {
 
     override var isSelected: Bool {
         didSet {
+            view.setAccessibilitySelected(isSelected)
             view.layer?.borderColor = NSColor.controlAccentColor.cgColor
             view.layer?.borderWidth = isSelected ? 4 : 0
         }
@@ -50,6 +74,9 @@ private final class PhotoCell: NSCollectionViewItem {
         token = UUID()
         image.layer?.contents = nil
         badge.stringValue = ""
+        (view as? PhotoTile)?.inspect = nil
+        view.setAccessibilityLabel(nil)
+        view.setAccessibilitySelected(false)
     }
 }
 
@@ -71,7 +98,7 @@ private final class PhotoGrid: NSCollectionView {
 
 @MainActor
 package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegate, NSSearchFieldDelegate {
-    private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1320, height: 820),
+    private let window = LibraryPanel(contentRect: NSRect(x: 0, y: 0, width: 1320, height: 820),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
     private let library: Library
     private let base: URL
@@ -386,10 +413,15 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         search.placeholderString = "Search this month"
         search.delegate = self
         search.setAccessibilityLabel("Search this month")
+        search.toolTip = "Search this month (⌘F)"
+        window.focusSearch = { [weak self] in self?.search.selectText(nil) }
+        window.refreshLibrary = { [weak self] in self?.refreshMonths() }
         search.widthAnchor.constraint(greaterThanOrEqualToConstant: 190).isActive = true
         let refresh = NSButton(image: NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Refresh library")!,
                                target: self, action: #selector(refreshMonths))
         refresh.toolTip = "Refresh library"
+        refresh.setAccessibilityLabel("Refresh library")
+        refresh.setAccessibilityHelp("Press Command R to refresh the current month.")
         let zoom = NSSlider(value: position.size, minValue: 110, maxValue: 320, target: self, action: #selector(resize(_:)))
         zoom.setAccessibilityLabel("Thumbnail size")
         zoom.widthAnchor.constraint(equalToConstant: 96).isActive = true
@@ -425,6 +457,8 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         layout.minimumLineSpacing = 5
         layout.sectionInset = NSEdgeInsets(top: 8, left: 20, bottom: 12, right: 20)
         grid.register(PhotoCell.self, forItemWithIdentifier: PhotoCell.identifier)
+        grid.setAccessibilityLabel("Photo grid")
+        grid.setAccessibilityHelp("Use arrow keys to navigate. Press Space or Return to inspect the selected photo.")
         grid.isSelectable = true
         grid.allowsMultipleSelection = true
         grid.dataSource = self
@@ -892,6 +926,16 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         let cell = grid.makeItem(withIdentifier: PhotoCell.identifier, for: indexPath) as! PhotoCell
         let photo = photos[indexPath.item]
         cell.view.setAccessibilityLabel("\(photo.date.prefix(10)) \(photo.caption) \(photo.favorite ? "Favorite" : "")")
+        cell.view.setAccessibilityHelp("Press to inspect this photo.")
+        (cell.view as? PhotoTile)?.inspect = { [weak self, weak cell] in
+            guard let self, let cell, self.window.attachedSheet == nil,
+                  let path = self.grid.indexPath(for: cell), self.photos.indices.contains(path.item),
+                  self.photos[path.item] == photo else { return false }
+            self.grid.selectionIndexPaths = [path]
+            self.inspectSelection()
+            self.openDetail()
+            return true
+        }
         cell.view.toolTip = reasons[photo.id]
         cell.badge.stringValue = photo.favorite ? "♥" : ""
         let key = "\(generation)-\(photo.id)"
@@ -939,7 +983,7 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
     }
 
     @objc private func openDetail() {
-        guard let index = grid.selectionIndexPaths.first?.item, photos.indices.contains(index) else { return }
+        guard window.attachedSheet == nil, let index = grid.selectionIndexPaths.map(\.item).min(), photos.indices.contains(index) else { return }
         let photo = photos[index]
         let panel = NSAlert()
         panel.messageText = String(photo.date.prefix(10)) + "  ·  \(photo.width) × \(photo.height)"
@@ -948,8 +992,11 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         preview.imageScaling = .scaleProportionallyUpOrDown
         preview.setAccessibilityLabel(photo.caption)
         panel.accessoryView = preview
-        panel.addButton(withTitle: "Done")
-        panel.beginSheetModal(for: window)
+        panel.addButton(withTitle: "Done").keyEquivalent = "\u{1b}"
+        panel.beginSheetModal(for: window) { [weak self] _ in
+            guard let self else { return }
+            self.window.makeFirstResponder(self.grid)
+        }
         queue.addOperation { [library, month] in
             let cg = try? library.thumbnail(photo, month: month, size: 768)
             DispatchQueue.main.async {
