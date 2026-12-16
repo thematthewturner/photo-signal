@@ -267,7 +267,7 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         inspectorInfo.stringValue = "\(photo.date.prefix(10))  ·  \(photo.width) × \(photo.height)"
         inspectorCaption.stringValue = photo.caption.isEmpty ? "No caption available." : photo.caption
         inspection = Task { [library] in
-            let image = await Task.detached { try? library.thumbnail(photo, month: photo.month, size: 480) }.value
+            let image = await Task.detached { try? library.displayThumbnail(photo, month: photo.month, size: 480) }.value
             guard !Task.isCancelled else { return }
             if let image { inspectorPreview.image = NSImage(cgImage: image, size: .zero) }
             let names = await Task.detached { try? library.memberships(of: photo) }.value
@@ -956,7 +956,7 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
         let op = BlockOperation()
         op.addExecutionBlock { [weak op, weak cell, weak self, library, month] in
             guard op?.isCancelled == false else { return }
-            let cg = try? library.thumbnail(photo, month: month, size: draft ? 192 : 480)
+            let cg = try? library.displayThumbnail(photo, month: month, size: draft ? 192 : 480)
             guard op?.isCancelled == false else { return }
             DispatchQueue.main.async {
                 guard let cell, cell.token == token, let self, self.generation == current else { return }
@@ -998,7 +998,7 @@ package final class LibraryWindow: NSObject, NSCollectionViewDataSource, NSColle
             self.window.makeFirstResponder(self.grid)
         }
         queue.addOperation { [library, month] in
-            let cg = try? library.thumbnail(photo, month: month, size: 768)
+            let cg = try? library.displayThumbnail(photo, month: month, size: 768)
             DispatchQueue.main.async {
                 if let cg { preview.image = NSImage(cgImage: cg, size: .zero) }
                 else { preview.image = NSImage(systemSymbolName: "photo.badge.exclamationmark", accessibilityDescription: "Preview unavailable") }

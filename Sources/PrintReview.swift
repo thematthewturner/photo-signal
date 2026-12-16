@@ -6,7 +6,7 @@ import PhotoSignalCore
 
 private enum RenderIssue: Error { case inaccessible, timedOut, unavailable, changed }
 
-private enum CurrentRender {
+enum CurrentRender {
     static func asset(_ photo: Photo) throws -> PHAsset {
         guard let revision = photo.revision, !revision.isEmpty,
               let asset = PHAsset.fetchAssets(withLocalIdentifiers: [photo.id], options: nil).firstObject,

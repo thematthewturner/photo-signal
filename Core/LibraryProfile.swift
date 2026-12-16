@@ -10,7 +10,7 @@ package struct LibraryProfile: Sendable {
     package private(set) var years = [String:Int]()
 
     package init(base: URL) throws {
-        try CatalogReader.read(base.appendingPathComponent("catalog.sqlite")) { reader in
+        try CatalogReader.readDisplay(base.appendingPathComponent("catalog.sqlite")) { reader in
             try reader.rows("""
                 SELECT substr(a.created_at,1,4),a.favorite,
                     CASE WHEN json_valid(s.classification_json) THEN json_extract(s.classification_json,'$.image_type') END,

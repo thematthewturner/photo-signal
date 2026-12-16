@@ -53,7 +53,7 @@ extension Library {
         var pairs = Set<[TrainingFile.Frame]>()
         let store = try ratingStore()
         let indexed = Set(try months())
-        try CatalogReader.read(base.appendingPathComponent("catalog.sqlite")) { reader in
+        try CatalogReader.readDisplay(base.appendingPathComponent("catalog.sqlite")) { reader in
             func resolve(_ frame: TrainingFile.Frame) throws -> Photo? {
                 var month: String?
                 try reader.rows("SELECT created_at FROM assets WHERE asset_id=? AND active=1 AND media_type=1",

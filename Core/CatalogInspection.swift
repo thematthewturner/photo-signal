@@ -17,6 +17,13 @@ struct CatalogReader {
         return try readPath(String(cString: resolved), flags: SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW, body)
     }
 
+    static func readDisplay<T>(_ file: URL, _ body: (CatalogReader) throws -> T) throws -> T {
+        let snapshot = try LibraryReadSnapshot(files: [file])
+        let result = try readLibrary(file, snapshot: snapshot, body)
+        try snapshot.validate()
+        return result
+    }
+
     static func readLibrary<T>(_ file: URL, snapshot: LibraryReadSnapshot, _ body: (CatalogReader) throws -> T) throws -> T {
         try readPath(snapshot.path(file), flags: SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW | SQLITE_OPEN_URI, body)
     }

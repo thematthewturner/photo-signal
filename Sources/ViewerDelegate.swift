@@ -36,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appMenu.addItem(withTitle: "Import Open Viewer Collections…", action: #selector(importViewer), keyEquivalent: "").target = self
         appMenu.addItem(withTitle: "Import Viewer Archive…", action: #selector(importViewerFile), keyEquivalent: "").target = self
         appMenu.addItem(withTitle: "Export Viewer Archive…", action: #selector(exportViewer), keyEquivalent: "").target = self
+        appMenu.addItem(withTitle: "Allow Local Photos Previews…", action: #selector(enablePreviews), keyEquivalent: "").target = self
         appMenu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
         appMenu.addItem(withTitle: "Open Indexer", action: #selector(showIndexer), keyEquivalent: "i").target = self
         appMenu.addItem(.separator())
@@ -93,6 +94,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
     }
+    @objc private func enablePreviews() {
+        authorizePhotos { status in
+            DispatchQueue.main.async {
+                if status == .authorized || status == .limited {
+                    self.library.show()
+                } else {
+                    let alert = NSAlert()
+                    alert.messageText = "Photos access is off"
+                    alert.informativeText = "To display missing local previews, allow Photo Signal in System Settings → Privacy & Security → Photos, then refresh the Library."
+                    alert.runModal()
+                }
+            }
+        }
+    }
+
     private func authorizePhotos(_ completion: @escaping (PHAuthorizationStatus) -> Void) {
         let existing = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         if existing == .authorized || existing == .limited { completion(existing) }

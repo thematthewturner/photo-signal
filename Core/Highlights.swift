@@ -127,12 +127,16 @@ extension Library {
         let clock = ISO8601DateFormatter()
         let fractional = ISO8601DateFormatter()
         fractional.formatOptions.insert(.withFractionalSeconds)
-        try CatalogReader.read(base.appendingPathComponent("catalog.sqlite")) { reader in
-            for month in try months() where month.hasPrefix(year + "-") {
+        let catalog = base.appendingPathComponent("catalog.sqlite")
+        let selected = try months().filter { $0.hasPrefix(year + "-") }
+        let files = selected.map { base.appendingPathComponent("cloud-index/\($0)/run.sqlite") }
+        let snapshot = try LibraryReadSnapshot(files: [catalog] + files)
+        try CatalogReader.readLibrary(catalog, snapshot: snapshot) { reader in
+            for month in selected {
                 var offset = 0
                 while true {
                     try Task.checkCancellation()
-                    let page = try page(month: month, query: "", favorites: false, offset: offset)
+                    let page = try page(in: snapshot, month: month, offset: offset, limit: 800)
                     if page.isEmpty { break }
                     let byID = Dictionary(grouping: page, by: \.id)
                     let slots = Array(repeating: "?", count: page.count).joined(separator: ",")
@@ -152,10 +156,11 @@ extension Library {
                         if let candidate = Highlight(photo,record,count,captured,weights,ratings[key]) { candidates.append(candidate) }
                     }
                     offset += page.count
-                    if page.count < 200 { break }
+                    if page.count < 800 { break }
                 }
             }
         }
+        try snapshot.validate()
         return Highlight.select(candidates, limit: limit, varied: varied)
     }
 }

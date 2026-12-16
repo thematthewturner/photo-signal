@@ -41,3 +41,5 @@ Older files identify a comparison by its position. Their version verifies the or
 Before the first refresh, export your existing viewer selections using Export Viewer Archive. A new snapshot uses the published subfolder in october-viewer. Old flat files are preserved. If a page is stale after an external refresh, use Refresh in the compatibility viewer before requesting visual picks. The native Library reads the indexed catalog directly.
 
 In the compatibility viewer, refresh an older snapshot before using AI. Album planning can involve two separate charges. The first prompt covers text interpretation. The second shows how many previews would be sent for visual review. Cancelling the second leaves the first request in place.
+
+When thumbnails are missing, choose Photo Signal → Allow Local Photos Previews… and refresh the Library. This only enables display of matching local Photos renders. Hidden, changed, unavailable or iCloud-only items can still show “Preview unavailable.” No indexing or Fireworks request is needed to view an available local preview.

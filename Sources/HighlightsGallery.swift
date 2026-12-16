@@ -148,7 +148,7 @@ private struct HighlightCard: View {
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
         .task(id: pick.photo) {
             let cg = await Task.detached { [library, pick] in
-                try? library.thumbnail(pick.photo, month: pick.photo.month, size: 768)
+                try? library.displayThumbnail(pick.photo, month: pick.photo.month, size: 768)
             }.value
             guard !Task.isCancelled else { return }
             state.image = cg.map { NSImage(cgImage: $0, size: .zero) }

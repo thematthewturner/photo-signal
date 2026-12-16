@@ -24,7 +24,7 @@ extension Library {
 
     package func memberships(of photo: Photo) throws -> [String] {
         guard FileManager.default.fileExists(atPath: organization.path) else { return [] }
-        return try CatalogReader.read(organization) { reader in
+        return try CatalogReader.readDisplay(organization) { reader in
             var labels = [String]()
             try reader.rows("""
                 SELECT name,tag FROM members JOIN groups_v1 ON id=group_id

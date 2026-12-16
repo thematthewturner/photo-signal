@@ -1,52 +1,97 @@
 import Foundation
 import Darwin
 
-/// A closed WAL database may have no shared-memory index. macOS SQLite can
-/// refuse even a read-only SELECT in that state. Never mark a live file
-/// immutable. Pin an APFS clone for the lifetime of this display query only.
+/// Only private clones may be marked immutable. Capture every input before
+/// opening the first database and validate the whole set before returning rows.
 final class LibraryReadSnapshot {
+    private struct Stamp: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let size: off_t
+        let modified, changed: Int
+        let modifiedNS, changedNS: Int
+
+        static func read(_ path: String) throws -> Stamp? {
+            var s = stat()
+            guard lstat(path, &s) == 0 else {
+                if errno == ENOENT { return nil }
+                throw CatalogIssue.unreadable
+            }
+            guard s.st_mode & S_IFMT == S_IFREG else { throw CatalogIssue.unsafePath }
+            return Stamp(device: s.st_dev, inode: s.st_ino, size: s.st_size,
+                         modified: s.st_mtimespec.tv_sec, changed: s.st_ctimespec.tv_sec,
+                         modifiedNS: s.st_mtimespec.tv_nsec, changedNS: s.st_ctimespec.tv_nsec)
+        }
+    }
+
+    private struct Input {
+        let file: URL
+        let source: String
+        let stamps: [Stamp?]
+        let closed: Bool
+
+        static func resolve(_ file: URL) throws -> String {
+            guard try Stamp.read(file.path) != nil, let path = realpath(file.path, nil) else { throw CatalogIssue.missing }
+            defer { free(path) }
+            return String(cString: path)
+        }
+
+        init(_ file: URL) throws {
+            self.file = file
+            let path = try Self.resolve(file)
+            source = path
+            stamps = try ["", "-wal", "-journal"].map { try Stamp.read(path + $0) }
+            let shm = try Stamp.read(path + "-shm")
+            closed = stamps[1] == nil && stamps[2] == nil && shm == nil
+        }
+
+        func validate() throws {
+            let now = try Input(file)
+            guard source == now.source, stamps == now.stamps, closed == now.closed else {
+                throw CatalogIssue.unreadable
+            }
+        }
+    }
+
     private var directory: URL?
+    private var pinned = [URL:String]()
+    private let inputs: [Input]
+    private let onClone: ((URL) throws -> Void)?
+
+    init(files: [URL], onClone: ((URL) throws -> Void)? = nil) throws {
+        inputs = try files.map(Input.init)
+        self.onClone = onClone
+    }
+
     deinit {
         if let directory { try? FileManager.default.removeItem(at: directory) }
     }
 
+    func validate() throws {
+        for input in inputs.reversed() { try input.validate() }
+    }
+
     func path(_ file: URL) throws -> String {
-        let manager = FileManager.default
-        guard manager.fileExists(atPath: file.path) else { throw CatalogIssue.missing }
-        guard try file.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey]).isSymbolicLink == false,
-              let resolved = realpath(file.path, nil) else { throw CatalogIssue.unsafePath }
-        defer { free(resolved) }
-        let source = String(cString: resolved)
-        func closed() throws -> Bool {
-            for suffix in ["-wal", "-shm", "-journal"] {
-                var info = stat()
-                if lstat(source + suffix, &info) == 0 { return false }
-                guard errno == ENOENT else { throw CatalogIssue.unreadable }
-            }
-            return true
-        }
-        guard try closed() else { return source }
-        let fd = open(source, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
-        guard fd >= 0 else { throw CatalogIssue.unreadable }
-        defer { close(fd) }
-        var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw CatalogIssue.unsafePath }
-        var versions = [UInt8](repeating: 0, count: 2)
-        guard pread(fd, &versions, 2, 18) == 2, versions == [2, 2] else { return source }
+        if let path = pinned[file] { return path }
+        guard let input = inputs.first(where: { $0.file == file }) else { throw CatalogIssue.invalid }
+        guard input.closed else { return input.source }
         if directory == nil {
-            let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try manager.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             directory = folder
         }
-        let clone = directory!.appendingPathComponent(UUID().uuidString)
-        guard fclonefileat(fd, AT_FDCWD, clone.path, 0) == 0 else { throw CatalogIssue.unreadable }
-        var after = stat()
-        guard try closed(), lstat(source, &after) == 0, after.st_ino == info.st_ino,
-              after.st_dev == info.st_dev, after.st_size == info.st_size,
-              after.st_mtimespec.tv_sec == info.st_mtimespec.tv_sec,
-              after.st_mtimespec.tv_nsec == info.st_mtimespec.tv_nsec else { throw CatalogIssue.unreadable }
+        guard let directory else { throw CatalogIssue.unreadable }
+        let clone = directory.appendingPathComponent(UUID().uuidString)
+        // Opening and closing a raw descriptor on a live SQLite file can
+        // release process-wide SQLite locks. Clone by path instead.
+        guard clonefile(input.source, clone.path, UInt32(CLONE_NOFOLLOW)) == 0 else { throw CatalogIssue.unreadable }
+        guard try Stamp.read(clone.path) != nil else { throw CatalogIssue.unsafePath }
+        try onClone?(file)
+        try input.validate()
         guard let canonical = realpath(clone.path, nil) else { throw CatalogIssue.unreadable }
         defer { free(canonical) }
-        return URL(fileURLWithPath: String(cString: canonical)).absoluteString + "?mode=ro&immutable=1"
+        let path = URL(fileURLWithPath: String(cString: canonical)).absoluteString + "?mode=ro&immutable=1"
+        pinned[file] = path
+        return path
     }
 }

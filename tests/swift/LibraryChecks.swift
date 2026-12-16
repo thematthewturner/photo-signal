@@ -63,6 +63,7 @@ func checkLibrary(root: URL, preserve: Bool = false) throws {
         try Data(contentsOf: seed).write(to: file, options: .atomic)
     }
     let original = try closedFiles.map { try Data(contentsOf: $0) }
+    try checkLibraryWAL(root: root, month: month, files: closedFiles)
     let closedPage = try library.page(month: month, query: "blue", favorites: true)
     precondition(closedPage == results)
     for (file, bytes) in zip(closedFiles, original) {

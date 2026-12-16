@@ -290,3 +290,11 @@ A closed SQLite database can retain WAL mode without a WAL or shared-memory file
 Library page reads now use a private APFS clone for each closed WAL input. Only the clone is opened as immutable. The reader checks file identity and absence of companion files across cloning, retains SQLite no-follow protection and cleans up on return. Databases with companion files use normal read-only SQLite access. Cloning requires a compatible volume and an abrupt process exit may leave temporary files. Other readers have not been changed.
 
 The regression test exercises both closed inputs, verifies search and checks unchanged bytes and absence of new companion files. An offline native page probe on unmodified private copies matched the independently checked query and preserved input hashes. The release suites, 50 Python tests, signed packaging and offline Indexer tests passed. This does not establish successful display in the installed viewer.
+
+### Library, Highlights and local previews
+
+The display reader now captures the full set of input paths, identities, sizes and timestamps before cloning. It checks each clone against its source and validates the set again before returning a page or ranking. Inputs with companion files use normal read-only SQLite locking. The tests cover committed WAL-only changes, uncommitted deletes, missing shared memory, a completed checkpoint and four deterministic overlapping writes. A changed input rejects the read. The next request uses a fresh snapshot.
+
+Highlights reuses a pinned catalog across monthly pages and checks the inputs again before publication. Private-copy probes returned nonempty pages for all four reported months and full Top 25 lists for both years, with unchanged input hashes. The ranking probe used a fresh private ratings store. Release AppKit checks, keyboard and accessibility actions, synthetic proofing, offline Indexer checks and 50 Python tests passed.
+
+Missing local JPEGs can use the current local Photos render for display only. This requires existing access, a matching identifier and revision, and a visible image. The app requests no iCloud download. No file is recreated and paid AI still requires the original verified input. Private fixtures cannot access Photos. Live Photos availability was not established by these tests.

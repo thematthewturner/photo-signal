@@ -32,6 +32,12 @@ func checkHighlights(root: URL) throws {
         INSERT INTO jobs VALUES('a',1,'success','a','a','v1',NULL),('b',1,'success','b','b','v1',NULL),
             ('c',1,'success','c','c','v1',NULL),('d',1,'success','d','c','v1',NULL),('e',1,'success','e','e','v1',NULL);
         """)
+    for file in [root.appendingPathComponent("catalog.sqlite"), run.appendingPathComponent("run.sqlite")] {
+        let seed = file.appendingPathExtension("seed")
+        try FileManager.default.copyItem(at: file, to: seed)
+        write(seed, "PRAGMA journal_mode=WAL; PRAGMA wal_checkpoint(TRUNCATE);")
+        try Data(contentsOf: seed).write(to: file, options: .atomic)
+    }
     let library = Library(base: root)
     let ranked = try library.highlights(year: "2000", personalized: false)
     precondition(ranked.map(\.id) == ["a","c","b"] && ranked.map(\.score) == [92,63,51])

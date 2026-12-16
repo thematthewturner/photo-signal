@@ -83,7 +83,7 @@ extension Library {
             var matches = [Photo]()
             for id in pair.sorted() {
                 var month: String?
-                try CatalogReader.read(base.appendingPathComponent("catalog.sqlite")) { reader in
+                try CatalogReader.readDisplay(base.appendingPathComponent("catalog.sqlite")) { reader in
                     try reader.rows("SELECT created_at FROM assets WHERE asset_id=? AND active=1", parameters: [id]) {
                         month = Store.text($0,0).map { String($0.prefix(7)) }
                     }

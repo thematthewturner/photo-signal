@@ -74,7 +74,7 @@ package struct FrameReview: View {
         .task {
             do {
                 let result = try await Task.detached(priority: .userInitiated) { [library, left, right] in
-                    let previews = try [left,right].map { try library.thumbnail($0, month: $0.month, size: 768) }
+                    let previews = try [left,right].map { try library.displayThumbnail($0, month: $0.month, size: 768) }
                     return (previews, try library.frameChoice(left, right))
                 }.value
                 guard !Task.isCancelled else { return }
