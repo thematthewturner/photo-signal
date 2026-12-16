@@ -8,7 +8,8 @@ private let sample = IndexInput(asset: "sample", version: "1", preview: "fixture
 
 func crashLedgerChild(root: URL) throws {
     let ledger = try IndexLedger(base: root, month: "2000-02", contract: contract)
-    _ = try ledger.reserve(sample) { true }
+    let interrupted = IndexInput(asset: "interrupted", version: "1", preview: "interrupted-hash", path: "unit", sample: "2")
+    _ = try ledger.reserve(interrupted) { true }
     kill(getpid(), SIGKILL)
 }
 
@@ -33,6 +34,11 @@ private func inspectLedger(_ file: URL, sql: String) throws -> String {
 }
 
 func checkLedger(root: URL) throws {
+    let recovery = root.appendingPathComponent("recovery")
+    try FileManager.default.createDirectory(at: recovery, withIntermediateDirectories: true)
+    try Data().write(to: recovery.appendingPathComponent("READ_ONLY_RECOVERY"))
+    try expect(.consent) { _ = try IndexLedger(base: recovery, month: "2000-01", contract: contract) }
+    precondition(!FileManager.default.fileExists(atPath: recovery.appendingPathComponent("cloud-index").path))
     try expect(.invalidUsage) { _ = try Pricing(input: 3, output: 1, cached: 4) }
     let price = try Pricing(input: 10, output: 5, cached: 5)
     precondition(price.cost == 3400)
@@ -54,7 +60,8 @@ func checkLedger(root: URL) throws {
         try expect(.review) { _ = try ledger.reserve(sample) { true } }
     }
     let process = Process()
-    process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+    guard let executable = Bundle.main.executableURL else { throw CatalogIssue.missing }
+    process.executableURL = executable
     process.arguments = ["--crash-ledger-test", root.path]
     try process.run()
     process.waitUntilExit()
@@ -64,12 +71,27 @@ func checkLedger(root: URL) throws {
         precondition(ledger.interrupted && ledger.totals.held >= Pricing.reservation)
         try expect(.interrupted) { _ = try ledger.reserve(sample) { true } }
     }
+    let review = HoldReview(base: root)
+    let pending = try review.requests()
+    precondition(pending.count == 1 && !pending[0].retained && pending[0].nanodollars >= Pricing.reservation)
+    try expect(.consent) { try review.retain(pending[0], confirmed: false) }
+    try review.retain(pending[0], confirmed: true)
+    try expect(.review) { try review.retain(pending[0], confirmed: true) }
+    let kept = try HoldReview(base: root).requests()
+    precondition(kept.count == 1 && kept[0].retained && kept[0].nanodollars == pending[0].nanodollars)
+    try expect(.consent) { _ = try HoldReview(base: recovery).requests() }
     let interrupted = root.appendingPathComponent("cloud-index/2000-02/run.sqlite")
     let state = try inspectLedger(interrupted, sql: "SELECT status FROM attempts WHERE cost IS NULL")
     precondition(state == "unknown")
     do {
         let ledger = try IndexLedger(base: root, month: "2000-03", contract: contract)
-        let other = IndexInput(asset: "sample", version: "1", preview: "changed", path: "unit", sample: "2")
+        try expect(.busy) { _ = try review.requests() }
+        precondition(ledger.totals.held == pending[0].nanodollars)
+        let interruptedInput = IndexInput(asset: "interrupted", version: "2", preview: "different", path: "unit", sample: "2")
+        try expect(.review) { _ = try ledger.reserve(interruptedInput) { true } }
+        let copy = IndexInput(asset: "copy", version: "2", preview: "fixture", path: "unit", sample: "2")
+        try expect(.review) { _ = try ledger.reserve(copy) { true } }
+        let other = IndexInput(asset: "sample", version: "2", preview: "changed", path: "unit", sample: "2")
         try expect(.review) { _ = try ledger.reserve(other) { true } }
         try expect(.review) { _ = try ledger.reserve(sample) { true } }
         let new = IndexInput(asset: "other", version: "1", preview: "new", path: "unit", sample: "3")
@@ -78,10 +100,37 @@ func checkLedger(root: URL) throws {
         precondition(ledger.totals.held >= 2 * Pricing.reservation)
         try expect(.interrupted) { _ = try ledger.reserve(new) { true } }
     }
-    var connection: OpaquePointer?
-    precondition(sqlite3_open(db.path, &connection) == SQLITE_OK)
-    precondition(sqlite3_exec(connection, "UPDATE attempts SET cost=34.99", nil, nil, nil) == SQLITE_OK)
-    sqlite3_close(connection)
+    func mutate(_ file: URL, _ sql: String) {
+        var connection: OpaquePointer?
+        precondition(sqlite3_open(file.path, &connection) == SQLITE_OK)
+        defer { sqlite3_close(connection) }
+        precondition(sqlite3_exec(connection, sql, nil, nil, nil) == SQLITE_OK)
+    }
+    mutate(db, "UPDATE jobs SET analysis_input_sha256='original-hash' WHERE status='success'")
+    do {
+        let ledger = try IndexLedger(base: root, month: "2000-03", contract: contract)
+        let alias = IndexInput(asset: "alias", version: "9", preview: "original-hash", path: "unit", sample: "8")
+        try expect(.review) { _ = try ledger.reserve(alias) { true } }
+    }
+    func rejectRewrite(_ file: URL, _ change: String, _ restore: String) throws {
+        mutate(file, change)
+        try expect(.review) { _ = try IndexLedger(base: root, month: "2000-04", contract: contract) }
+        mutate(file, restore)
+    }
+    try rejectRewrite(db, "UPDATE attempts SET cost=0", "UPDATE attempts SET cost=0.0000034")
+    try rejectRewrite(interrupted, "UPDATE attempts SET reservation=0.000001",
+                      "UPDATE attempts SET reservation=0.0042768")
+    try rejectRewrite(interrupted, "UPDATE attempts SET status='success',cost=0",
+                      "UPDATE attempts SET status='unknown',cost=NULL")
+    let guardFile = root.appendingPathComponent("billing-guard.sqlite")
+    let moved = root.appendingPathComponent("guard-backup.sqlite")
+    try FileManager.default.moveItem(at: guardFile, to: moved)
+    do {
+        _ = try IndexLedger(base: root, month: "2000-04", contract: contract)
+        fatalError("Missing billing checkpoint accepted")
+    } catch CatalogIssue.missing {}
+    try FileManager.default.moveItem(at: moved, to: guardFile)
+    mutate(db, "INSERT INTO attempts(job_id,status,cost,reservation) SELECT job_id,'success',34.99,0 FROM jobs LIMIT 1")
     do {
         let ledger = try IndexLedger(base: root, month: "2000-04", contract: contract)
         let fresh = IndexInput(asset: "last", version: "1", preview: "last", path: "unit", sample: "4")

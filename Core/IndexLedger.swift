@@ -118,6 +118,7 @@ package final class IndexLedger {
     package private(set) var batchCount = 0
     package private(set) var interrupted = false
     private let inventory: URL
+    private let billing: BillingGuard
     private var counts: [String:Int] = [:]
     private var active: (id: Int64, job: String)?
     private var failed = false
@@ -129,6 +130,8 @@ package final class IndexLedger {
               contract.model == Pricing.model else { throw IndexIssue.incompatible }
         self.contract = contract
         let fm = FileManager.default
+        guard !fm.fileExists(atPath: base.appendingPathComponent("READ_ONLY_RECOVERY").path)
+        else { throw IndexIssue.consent }
         let root = base.appendingPathComponent("cloud-index")
         try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         guard try root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
@@ -141,6 +144,9 @@ package final class IndexLedger {
         if fm.fileExists(atPath: inventory.path) {
             previous = try JSONDecoder().decode([String:Int].self, from: Data(contentsOf: inventory))
         }
+        let required = previous.removeValue(forKey: "@billing-guard-v1") != nil
+        let verifier = try BillingGuard(base: base, required: required)
+        billing = verifier
         let months = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey,.isSymbolicLinkKey])
         var historical = IndexTotals()
         var blockedAssets = Set<String>()
@@ -159,25 +165,36 @@ package final class IndexLedger {
             }
             let before = historical.requests
             try CatalogReader.read(file) { reader in
-                try reader.rows("SELECT status,cost,reservation FROM attempts") { try historical.include($0) }
+                var entries = [BillingGuard.Entry]()
+                try reader.rows(BillingGuard.query) { row in
+                    try historical.include(row)
+                    entries.append(try BillingGuard.Entry(row: row))
+                }
+                try verifier.check(entries, month: folder.lastPathComponent)
                 try reader.rows("""
                     SELECT count(*) FROM attempts a LEFT JOIN jobs j ON a.job_id=j.job_id
-                    WHERE j.job_id IS NULL AND (a.status IN ('running','unknown') OR a.cost IS NULL)
+                    WHERE j.job_id IS NULL
                     """) { row in
                     guard sqlite3_column_int64(row, 0) == 0 else { throw CatalogIssue.invalid }
                 }
+                var analyzed = "NULL"
+                try reader.rows("PRAGMA table_info(jobs)") { row in
+                    if Store.text(row, 1) == "analysis_input_sha256" { analyzed = "j.analysis_input_sha256" }
+                }
                 try reader.rows("""
-                    SELECT j.asset_id,j.input_sha256 FROM jobs j
-                    WHERE j.status IN ('unknown','running','failed') OR j.job_id IN (
-                        SELECT job_id FROM attempts WHERE cost IS NULL)
+                    SELECT j.asset_id,j.input_sha256,\(analyzed) FROM jobs j
+                    WHERE j.status IN ('success','unknown','running','failed') OR j.classification_json IS NOT NULL
+                       OR j.job_id IN (SELECT job_id FROM attempts)
                     """) { row in
                     guard let asset = Store.text(row, 0), let hash = Store.text(row, 1) else { throw CatalogIssue.invalid }
                     blockedAssets.insert(asset)
                     blockedHashes.insert(hash)
+                    if let original = Store.text(row, 2), !original.isEmpty { blockedHashes.insert(original) }
                 }
             }
             counts[folder.lastPathComponent] = historical.requests - before
         }
+        try verifier.finish()
         for (name, count) in previous {
             guard let current = counts[name], current >= count else { throw CatalogIssue.missing }
         }
@@ -192,7 +209,9 @@ package final class IndexLedger {
     }
 
     private func saveInventory() throws {
-        try JSONEncoder().encode(counts).write(to: inventory, options: .atomic)
+        var snapshot = counts
+        snapshot["@billing-guard-v1"] = 1
+        try JSONEncoder().encode(snapshot).write(to: inventory, options: .atomic)
 
     }
 
@@ -264,7 +283,13 @@ package final class IndexLedger {
         // A failed inventory publication leaves a committed running hold. Never
         // deliver this request to the transport without both durable records.
         counts[directory.lastPathComponent, default: 0] += 1
-        do { try saveInventory() } catch { failed = true; throw error }
+        do {
+            try billing.record(attempt, in: store, month: directory.lastPathComponent, settlement: false)
+            try saveInventory()
+        } catch { failed = true; throw error }
+        // Never dispatch another version or copy of an attempted asset in this batch.
+        quarantinedAssets.insert(input.asset)
+        quarantinedHashes.insert(input.preview)
         active = (attempt, job)
         batchCount += 1
         totals.held += Pricing.reservation
@@ -288,6 +313,12 @@ package final class IndexLedger {
             try store.execute("UPDATE jobs SET status=?,classification_json=?,error=? WHERE job_id=? AND status='running'",
                               [.text(status), .optional(status == "success" ? classification : nil), error, .text(current.job)])
             try store.requireChange()
+        }
+        do {
+            try billing.record(id, in: store, month: directory.lastPathComponent, settlement: true)
+        } catch {
+            failed = true
+            throw error
         }
         if let usage {
             totals.held -= Pricing.reservation

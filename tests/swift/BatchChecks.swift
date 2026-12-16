@@ -3,6 +3,7 @@ import PhotoSignalCore
 import CryptoKit
 
 func checkBatch(root: URL) async throws {
+    try await checkSingleRequest(root: root.appendingPathComponent("single"))
     let month = "2000-01"
     let cache = root.appendingPathComponent("sandbox-cache/" + month)
     let image = cache.appendingPathComponent("images-768/unit.jpg")
@@ -36,6 +37,15 @@ func checkBatch(root: URL) async throws {
     let library = Library(base: root)
     let rows = try library.page(month: month, query: "frame", favorites: false)
     precondition(rows.count == 1 && !rows[0].favorite)
+    let highlights = try library.highlights(year: "2000", personalized: false)
+    precondition(highlights.count == 1 && highlights[0].score == 60)
+    try library.rate(highlights[0], keeper: 2)
+    let rated = try library.highlights(year: "2000", personalized: false)
+    precondition(rated[0].rating == 2)
+    do {
+        _ = try library.highlights(year: "2000", personalized: true)
+        fatalError("Training with one rating should fail")
+    } catch HighlightError.insufficientRatings {}
     try await checkPicks(library: library, rows: rows, month: month)
     let selection = try library.reviewedPhotos(month: month, ids: rows.map(\.id))
     let album = try AlbumReview(title: " Sample ", selected: selection, allowed: Set(rows))
@@ -91,6 +101,10 @@ func checkBatch(root: URL) async throws {
     let drift = try await index(true)
     let driftCalls = await service.calls
     precondition(drift == .gaps && driftCalls == 1)
+    try prepare(favorite: false, version: "changed")
+    let edited = try await index(true)
+    let editedCalls = await service.calls
+    precondition(edited == .gaps && editedCalls == 1)
     try bytes.write(to: image)
     try prepare(favorite: false, version: "changed")
     let review = try await index(true)
@@ -106,4 +120,42 @@ func checkBatch(root: URL) async throws {
     try CatalogUpgrade.rehearse(in: root)
     let inspection = try CatalogInspection(copy: root)
     precondition(inspection.attempts == 1 && inspection.assets == 1 && inspection.held == 0)
+}
+
+func checkSingleRequest(root: URL) async throws {
+    let cache = root.appendingPathComponent("sandbox-cache/2000-01")
+    try FileManager.default.createDirectory(at: cache.appendingPathComponent("images-768"), withIntermediateDirectories: true)
+    var manifest = Data()
+    for i in 1...2 {
+        let file = "images-768/test\(i).jpg"
+        var bytes = try fixtureJPEG()
+        bytes.append(UInt8(i))
+        try bytes.write(to: cache.appendingPathComponent(file))
+        let row: [String:Any] = ["asset_id":"test\(i)", "sample_id":"test\(i)", "width":16,"height":8,
+                                "modified_at":"revision","created_at":"2000-01-01","favorite":false,"files":["768":file]]
+        manifest.append(try JSONSerialization.data(withJSONObject: row))
+        manifest.append(10)
+    }
+    try manifest.write(to: cache.appendingPathComponent("manifest.jsonl"))
+    let service = try OfflineService(response: fixtureResponse(syntheticClassification))
+    let phase = try await NativeIndex.run(base: root, month: "2000-01", contract: fixtureContract(),
+                                          transport: service, singleRequest: true, authorized: { true })
+    let calls = await service.calls
+    precondition(phase == .singleSaved && calls == 1)
+    let progress = root.appendingPathComponent("cloud-index/2000-01/progress.json")
+    for pass in 1...3 {
+        if pass > 1 {
+            _ = try await NativeIndex.run(base: root, month: "2000-01", contract: fixtureContract(),
+                                          transport: service, singleRequest: true, authorized: { true })
+        }
+        let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: progress)) as? [String:Any]
+        let counts = saved?["counts"] as? [String:Int]
+        let total = min(pass, 2)
+        let dispatched = await service.calls
+        precondition(dispatched == total && saved?["batch_limit"] as? Int == 1)
+        precondition(saved?["batch_new_requests"] as? Int == (pass == 3 ? 0 : 1))
+        precondition(counts?["success"] == total && (counts?["waiting"] ?? 0) == 2 - total)
+        let inspection = try CatalogInspection(copy: root)
+        precondition(inspection.attempts == total && inspection.assets == 2 && inspection.held == 0)
+    }
 }

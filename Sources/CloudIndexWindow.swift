@@ -77,21 +77,10 @@ final class CloudIndexWindow {
     }
     private func launchWorker() {
         guard !paused else { return }
-        do {
-            guard let script = Bundle.main.url(forResource: "cloud_index", withExtension: "py") else { throw NSError(domain: "Cloud runner missing", code: 1) }
-            let python = CatalogScan.base.appendingPathComponent("benchmark-venv/bin/python")
-            guard FileManager.default.isExecutableFile(atPath: python.path) else { throw NSError(domain: "Python runtime missing", code: 2) }
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let marker = folder.appendingPathComponent("pause")
-            if FileManager.default.fileExists(atPath: marker.path) { try FileManager.default.removeItem(at: marker) }
-            let p = Process(); p.executableURL = python
-            p.arguments = [script.path, "--month", month, "--budget", "2", "--global-budget", "35",
-                           "--max-new", "100", "--concurrency", "1", "--parent-pid", String(getpid())]
-            p.standardOutput = FileHandle.nullDevice
-            p.standardError = FileHandle.nullDevice
-            try p.run(); worker = p
-            summary.stringValue = "Starting resumable worker. Previews go to Fireworks; names, GPS and dates stay local."
-        } catch { summary.stringValue = "Could not start: \(error.localizedDescription)" }
+        paused = true
+        summary.stringValue = "Use Photo Signal Indexer for never-run photos. No request was sent."
+        let indexer = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("Photo Signal Indexer.app")
+        NSWorkspace.shared.openApplication(at: indexer, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
     }
     private func object(_ url: URL) -> [String: Any] {
         guard let data = try? Data(contentsOf: url), let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }

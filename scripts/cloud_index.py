@@ -244,6 +244,8 @@ def global_spend():
     return cost, reserved
 
 def run(month, budget, concurrency, retry_failed=False, max_new=None, global_budget=None):
+    if (BASE / 'READ_ONLY_RECOVERY').exists():
+        raise RuntimeError('Recovery copies cannot dispatch paid requests')
     if global_budget is None:
         global_budget = 35
     if not all(math.isfinite(x) and x > 0 for x in (budget, global_budget)):
@@ -259,6 +261,8 @@ def run(month, budget, concurrency, retry_failed=False, max_new=None, global_bud
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
                 raise RuntimeError('Another worker is already indexing') from exc
+        if (BASE / 'billing-guard.sqlite').exists() or (folder.parent / 'ledger-inventory.json').exists():
+            raise RuntimeError('Native billing history present. Use Photo Signal Indexer.')
         if not (source / 'summary.json').exists():
             raise RuntimeError('Export must complete before cloud indexing')
         initial_global = global_spend()

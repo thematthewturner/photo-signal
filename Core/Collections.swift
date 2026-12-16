@@ -49,6 +49,10 @@ extension Library {
     }
 
     package func collections() throws -> [PhotoCollection] {
+        try (localGroups() + importedGroups()).sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
+    private func localGroups() throws -> [PhotoCollection] {
         guard FileManager.default.fileExists(atPath: folder.path) else { return [] }
         guard try folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
             throw CatalogIssue.unsafePath
@@ -62,7 +66,7 @@ extension Library {
                 guard validMonth(item.month), item.id.uuidString == url.deletingPathExtension().lastPathComponent
                 else { throw CatalogIssue.invalid }
                 return item
-            }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            }
     }
 
     package func resolve(_ collection: PhotoCollection) throws -> [Photo] {
@@ -74,7 +78,7 @@ extension Library {
             }
         }
         return collection.members.compactMap { member in
-            guard let photo = matches[member.id], photo.revision == member.revision,
+            guard member.digest != "unresolved", let photo = matches[member.id], photo.revision == member.revision,
                   photo.hash == member.digest else { return nil }
             return photo
         }

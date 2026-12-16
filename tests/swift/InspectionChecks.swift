@@ -22,8 +22,16 @@ func checkInspection(root: URL) throws {
     let report = try CatalogInspection(copy: root)
     precondition(report.months == 1 && report.assets == 1 && report.attempts == 3)
     precondition(report.held == 3 && report.settled == 20 && report.unresolved == 2)
+    precondition(report.byMonth["2000-01"] == [3,20_000_000_000,3_000_000_000])
+    precondition(report.totals.held == 3_000_000_000)
     let after = try Data(contentsOf: ledger)
     precondition(original == after)
+    create(ledger, "INSERT INTO attempts VALUES('running',1,1)")
+    do {
+        _ = try CatalogInspection(copy: root)
+        fatalError("Running request cannot be settled")
+    } catch CatalogIssue.invalid {}
+    create(ledger, "DELETE FROM attempts WHERE status='running' AND cost=1")
     create(ledger, "INSERT INTO attempts VALUES('unknown',NULL,NULL)")
     do {
         _ = try CatalogInspection(copy: root)

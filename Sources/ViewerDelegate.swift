@@ -6,6 +6,9 @@ import Photos
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var window: NSWindow!
     @MainActor private lazy var library = LibraryWindow()
+    @MainActor @objc private func importViewer() { octoberViewer.transferViewerState(fromFile: false) }
+    @MainActor @objc private func importViewerFile() { octoberViewer.transferViewerState(fromFile: true) }
+    @MainActor @objc private func exportViewer() { octoberViewer.exportViewerState() }
     @MainActor @objc private func showLibrary() { library.show() }
     private var settings: NSWindow?
 
@@ -30,6 +33,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Diagnostics.logger.info("Viewer started")
         let menu = NSMenu(), appMenu = NSMenu(), root = NSMenuItem()
         appMenu.addItem(withTitle: "Library", action: #selector(showLibrary), keyEquivalent: "1").target = self
+        appMenu.addItem(withTitle: "Import Open Viewer Collections…", action: #selector(importViewer), keyEquivalent: "").target = self
+        appMenu.addItem(withTitle: "Import Viewer Archive…", action: #selector(importViewerFile), keyEquivalent: "").target = self
+        appMenu.addItem(withTitle: "Export Viewer Archive…", action: #selector(exportViewer), keyEquivalent: "").target = self
+        appMenu.addItem(withTitle: "Allow Local Photos Previews…", action: #selector(enablePreviews), keyEquivalent: "").target = self
         appMenu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
         appMenu.addItem(withTitle: "Open Indexer", action: #selector(showIndexer), keyEquivalent: "i").target = self
         appMenu.addItem(.separator())
@@ -64,7 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         else if CommandLine.arguments.contains("--index") { indexLibrary() }
         else if CommandLine.arguments.contains("--search") { showSearch() }
         else if CommandLine.arguments.contains("--profile") { showProfile() }
-        else if FileManager.default.fileExists(atPath: CatalogScan.base.appendingPathComponent("october-viewer/index.html").path) { showOctober() }
+        else { showLibrary() }
         NSApp.activate(ignoringOtherApps: true)
     }
     @objc func showIndexer() {
@@ -87,6 +94,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
     }
+    @objc private func enablePreviews() {
+        authorizePhotos { status in
+            DispatchQueue.main.async {
+                if status == .authorized || status == .limited {
+                    self.library.show()
+                } else {
+                    let alert = NSAlert()
+                    alert.messageText = "Photos access is off"
+                    alert.informativeText = "To display missing local previews, allow Photo Signal in System Settings → Privacy & Security → Photos, then refresh the Library."
+                    alert.runModal()
+                }
+            }
+        }
+    }
+
     private func authorizePhotos(_ completion: @escaping (PHAuthorizationStatus) -> Void) {
         let existing = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         if existing == .authorized || existing == .limited { completion(existing) }
@@ -267,6 +289,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @MainActor package func launchViewer() {
     signal(SIGPIPE, SIG_IGN)
     umask(0o077)
+    if CommandLine.arguments.contains("--private-library") {
+        let base = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/PhotoSignalLocal/Library")
+        guard base.resolvingSymlinksInPath().path == base.path,
+              FileManager.default.fileExists(atPath: base.appendingPathComponent("catalog.sqlite").path)
+        else { exit(2) }
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let menu = NSMenu(), root = NSMenuItem(), actions = NSMenu()
+        actions.addItem(withTitle: "Quit Photo Signal", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        root.submenu = actions
+        menu.addItem(root)
+        app.mainMenu = menu
+        let library = LibraryWindow(base: base, reviewOnly: true)
+        library.show()
+        app.activate(ignoringOtherApps: true)
+        withExtendedLifetime(library) { app.run() }
+        return
+    }
     if CommandLine.arguments.contains("--ocr-worker") {
         OCRWorker.serve()
         exit(0)

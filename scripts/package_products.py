@@ -31,6 +31,8 @@ def assemble(binary_dir, staging, agent):
     shutil.copy(binary_dir / executable, contents / 'MacOS/PhotoSignal')
     for relative in RESOURCES:
         shutil.copyfile(ROOT / relative, resources / Path(relative).name)
+    if not agent:
+        shutil.copyfile(ROOT / "tools/print/vendor/smartcrop.js", resources / "smartcrop.js")
     metadata = dict(
         CFBundleExecutable='PhotoSignal', CFBundleName=name,
         CFBundleIdentifier='local.photosignal.indexer' if agent else 'local.photosignal.reader',

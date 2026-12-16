@@ -33,7 +33,10 @@ def main():
     secret=subprocess.run(['/usr/bin/security','find-generic-password','-s','photosignal-fireworks','-w'],capture_output=True,text=True,check=True).stdout.strip()
     album_prompt=""" For album mode return an envelope {"plan":<the complete search object above>,"title":"short album title","limit":24,"preferences":[],"diversity":true}. limit is requested size 1–100, default 24. preferences is an array of up to 8 short visual concepts to prefer, not require (candid, smiling, sunset, etc.). diversity means reduce similar nearby shots unless user explicitly wants all shots. Separate hard subjects/people from soft style preferences. Only include preferences explicitly requested; do not invent candid, smiling, outdoors or other preferences from the word best. Words like best, beautiful, favorites as a quality preference, album, highlights, collection, memories are not required search concepts. Only filter favorite=true if explicitly asking exclusively for starred/favorited photos. A broad October highlights album can have empty concepts. Never claim to have inspected images."""
     snapshot=Path.home()/'Library/Application Support/PhotoSignal/october-viewer/current-month.txt'
-    scope=snapshot.read_text().strip() if snapshot.exists() else '2026-10'
+    if (snapshot.parent/'published').exists():
+        snapshot=snapshot.parent/'published/current-month.txt'
+    scope=request.get('month') or (snapshot.read_text().strip() if snapshot.exists() else '2026-10')
+    datetime.date.fromisoformat(scope+'-01')
     album_prompt=album_prompt.replace('October highlights','selected-month highlights')
     scoped_prompt=PROMPT.replace('October 2026',scope).replace('that month','the selected month')
     body={'model':MODEL,'messages':[{'role':'system','content':scoped_prompt+(album_prompt if album else '')+' Today: '+datetime.date.today().isoformat()},{'role':'user','content':question}], 'temperature':0,'max_tokens':1200,'response_format':{'type':'json_object'}}

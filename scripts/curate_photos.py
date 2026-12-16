@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Bounded, optional visual album review. Reads only the viewer's verified snapshot."""
-import base64, datetime, json, os, subprocess, sys, time, urllib.request
+import hashlib, base64, datetime, json, os, subprocess, sys, time, urllib.request
 from pathlib import Path
 from preview_payload import preview_uri
 BASE = Path.home() / 'Library/Application Support/PhotoSignal/october-viewer'
@@ -25,8 +25,16 @@ def main():
     ids, query, limit = request['ids'], request['query'], request['limit']
     if not isinstance(ids, list) or not 1 <= len(ids) <= 60 or any(not isinstance(v,str) for v in ids) or len(set(ids)) != len(ids): raise ValueError('Invalid shortlist')
     if not isinstance(query,str) or not 1 <= len(query) <= 1000 or type(limit) is not int or not 1 <= limit <= 25: raise ValueError('Invalid request')
-    data = json.loads((BASE/'curation-data.json').read_text())
+    folder = BASE/'published' if (BASE/'published').exists() else BASE
+    raw = (folder/'curation-data.json').read_bytes()
+    if folder != BASE or request.get('generation'):
+        if not request.get('generation') or hashlib.sha256(raw).hexdigest() != request.get('curationSHA256'):
+            raise ValueError('Snapshot changed. Refresh before reviewing.')
+    data = json.loads(raw)
+    if data.get('generation', '') != request.get('generation', ''):
+        raise ValueError('Snapshot changed. Refresh before reviewing.')
     by_id = {p['id']:p for p in data['photos']}
+    if len(by_id) != len(data['photos']): raise ValueError('Duplicate snapshot photo')
     if not set(ids) <= by_id.keys(): raise ValueError('Photo outside viewer scope')
     content = [{'type':'text','text':json.dumps({'request':query,'maximum_photos':limit})}]
     local_ids = {str(i): aid for i, aid in enumerate(ids, 1)}

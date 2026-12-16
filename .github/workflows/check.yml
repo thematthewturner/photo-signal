@@ -10,7 +10,22 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install 'jsonschema>=4.26,<5' 'Pillow>=11,<13'
       - run: python -m unittest discover -s tests
-      - run: swift run --scratch-path "$RUNNER_TEMP/PhotoSignalBuild/swift" CoreChecks
-      - run: "$RUNNER_TEMP/PhotoSignalBuild/swift/debug/CoreChecks --ui-checks"
+      - run: |
+          swift build --scratch-path "$RUNNER_TEMP/PhotoSignalBuild/swift" --product CoreChecks
+          "$RUNNER_TEMP/PhotoSignalBuild/swift/debug/CoreChecks"
+          python -B scripts/check_exclusions.py --synthetic "$RUNNER_TEMP/PhotoSignalBuild/swift/debug/CoreChecks"
+      - run: |
+          set -o pipefail
+          "$RUNNER_TEMP/PhotoSignalBuild/swift/debug/CoreChecks" --ui-checks 2>&1 | tee "$RUNNER_TEMP/ui-checks.log"
+          grep -Fx 'Synthetic Library UI checks passed' "$RUNNER_TEMP/ui-checks.log"
         timeout-minutes: 3
       - run: zsh scripts/build-products.sh
+      - name: Verify packaged Indexer stays paused offline
+        run: '"$HOME/Library/Caches/PhotoSignalBuild/products/Photo Signal Indexer.app/Contents/MacOS/PhotoSignal" --offline-self-check'
+        timeout-minutes: 2
+      - name: Verify signed menu coordinator stays paused on an isolated fixture
+        run: '"$HOME/Library/Caches/PhotoSignalBuild/products/Photo Signal Indexer.app/Contents/MacOS/PhotoSignal" --offline-idle-check'
+        timeout-minutes: 2
+      - name: Sample native Library launch with a synthetic catalog
+        run: python -B scripts/measure_launch.py "$RUNNER_TEMP/PhotoSignalBuild/swift/debug/CoreChecks"
+        timeout-minutes: 5

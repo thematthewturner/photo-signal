@@ -10,14 +10,59 @@ package struct Photo: Identifiable, Sendable, Hashable {
     package let caption: String
     package let width: Int
     package let height: Int
-    let month: String
+    package let month: String
     package let revision: String?
     let path: String
     let hash: String
 }
 
+package struct LibraryFilters: Sendable {
+    package enum Shape: String, CaseIterable, Sendable {
+        case any, landscape, portrait, square
+    }
+    package enum Kind: String, CaseIterable, Sendable {
+        case any, photo, screenshot, document, illustration, other, unclear
+    }
+    package var shape: Shape = .any
+    package var kind: Kind = .any
+    package var person = ""
+    package var camera = ""
+    package init() {}
+    package var count: Int {
+        [shape != .any, kind != .any, !person.isEmpty, !camera.isEmpty].filter { $0 }.count
+    }
+
+    func apply(_ conditions: inout [String], _ parameters: inout [String]) throws {
+        guard [person, camera].allSatisfy({ $0.count <= 200 && !$0.contains("\0") }) else {
+            throw CatalogIssue.invalid
+        }
+        switch shape {
+        case .landscape: conditions.append("a.width>a.height")
+        case .portrait: conditions.append("a.width<a.height")
+        case .square: conditions.append("a.width=a.height")
+        case .any: break
+        }
+        if shape != .any { conditions.append("a.width>0 AND a.height>0") }
+        if kind != .any {
+            conditions.append("json_extract(s.classification_json,'$.image_type')=?")
+            parameters.append(kind.rawValue)
+        }
+        if !person.isEmpty {
+            conditions.append("""
+                a.asset_id IN (SELECT p.asset_id FROM library.people p
+                   WHERE p.name=? COLLATE NOCASE AND p.source IN ('user_confirmed','apple_photos'))
+                """)
+            parameters.append(person)
+        }
+        if !camera.isEmpty {
+            conditions.append("a.camera_model=? COLLATE NOCASE")
+            parameters.append(camera)
+        }
+    }
+}
+
 package struct Library: Sendable {
-    let base: URL
+    package let base: URL
     package init(base: URL) { self.base = base }
 
     package func months() throws -> [String] {
@@ -34,43 +79,60 @@ package struct Library: Sendable {
     }
 
     /// Return only the requested window of display fields. Keep large JSON out of the UI model.
-    package func page(month: String, query: String, favorites: Bool, offset: Int = 0, ids: [String]? = nil) throws -> [Photo] {
-        guard validMonth(month), offset >= 0, query.count <= 500 else { throw CatalogIssue.invalid }
+    package func page(month: String, query: String, favorites: Bool, offset: Int = 0, ids: [String]? = nil, group: String? = nil, filters: LibraryFilters = LibraryFilters(), limit: Int = 200, onClone: ((URL) throws -> Void)? = nil) throws -> [Photo] {
+        guard validMonth(month), offset >= 0, query.count <= 500, (1...50000).contains(limit) else { throw CatalogIssue.invalid }
+        let run = base.appendingPathComponent("cloud-index/\(month)/run.sqlite")
+        let catalog = base.appendingPathComponent("catalog.sqlite")
+        let snapshot = try LibraryReadSnapshot(files: [run, catalog] + (group == nil ? [] : [organization]), onClone: onClone)
+        let photos = try page(in: snapshot, month: month, query: query, favorites: favorites, offset: offset,
+                              ids: ids, group: group, filters: filters, limit: limit)
+        try snapshot.validate()
+        return photos
+    }
+
+    func page(in snapshot: LibraryReadSnapshot, month: String, query: String = "", favorites: Bool = false,
+              offset: Int, ids: [String]? = nil, group: String? = nil, filters: LibraryFilters = LibraryFilters(),
+              limit: Int = 200) throws -> [Photo] {
         let run = base.appendingPathComponent("cloud-index/\(month)/run.sqlite")
         let catalog = base.appendingPathComponent("catalog.sqlite")
         var photos: [Photo] = []
-        try CatalogReader.read(run) { reader in
-            guard FileManager.default.fileExists(atPath: catalog.path),
-                  try catalog.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
-                throw CatalogIssue.missing
-            }
-            guard let path = realpath(catalog.path, nil) else { throw CatalogIssue.missing }
-            defer { free(path) }
-            try reader.rows("ATTACH DATABASE ? AS library", parameters: [String(cString: path)]) { _ in }
+        try CatalogReader.readLibrary(run, snapshot: snapshot) { reader in
+            try reader.rows("ATTACH DATABASE ? AS library", parameters: [snapshot.path(catalog)]) { _ in }
             guard sqlite3_db_readonly(reader.db, "library") == 1 else { throw CatalogIssue.unsafePath }
             var conditions = ["j.active=1", "j.status='success'", "a.active=1", "a.media_type=1",
                               "j.source_modified_at IS a.modified_at", "s.source_modified_at IS a.modified_at",
                               "s.input_sha256=coalesce(j.analysis_input_sha256,j.input_sha256)"]
             var parameters = [String]()
+            if let group {
+                try reader.rows("ATTACH DATABASE ? AS organizer", parameters: [snapshot.path(organization)]) { _ in }
+                guard sqlite3_db_readonly(reader.db, "organizer") == 1 else { throw CatalogIssue.unsafePath }
+                conditions.append("a.asset_id IN (SELECT asset_id FROM organizer.members WHERE group_id=?)")
+                parameters.append(group)
+            }
             if let ids {
                 guard !ids.isEmpty, ids.count <= 200 else { throw CatalogIssue.invalid }
                 conditions.append("a.asset_id IN (" + Array(repeating: "?", count: ids.count).joined(separator: ",") + ")")
                 parameters += ids
             }
+            try filters.apply(&conditions, &parameters)
             if favorites { conditions.append("a.favorite=1") }
             let tokens = query.split { !$0.isLetter && !$0.isNumber }
             if !tokens.isEmpty {
                 conditions.append("a.asset_id IN (SELECT asset_id FROM library.search_fts WHERE search_fts MATCH ?)")
                 parameters.append(tokens.map { "\"" + $0 + "\"" }.joined(separator: " AND "))
             } else if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
+            // Keep small month scans on the monthly ledger. Starting with a
+            // date-ordered scan of the entire catalog is costly for sparse months.
+            let join = tokens.isEmpty && ids == nil ? "CROSS JOIN" : "JOIN"
+            parameters.append(String(limit))
             parameters.append(String(offset))
             try reader.rows("""
                 SELECT a.asset_id,a.created_at,a.favorite,a.width,a.height,j.path,j.input_sha256,
                        json_extract(s.classification_json,'$.caption'),a.modified_at
-                FROM jobs j JOIN library.assets a USING(asset_id)
-                JOIN library.semantic_metadata s USING(asset_id)
+                FROM jobs j \(join) library.assets a USING(asset_id)
+                \(join) library.semantic_metadata s USING(asset_id)
                 WHERE \(conditions.joined(separator: " AND "))
-                ORDER BY a.created_at DESC,a.asset_id LIMIT 200 OFFSET ?
+                ORDER BY a.created_at DESC,a.asset_id LIMIT ? OFFSET ?
                 """, parameters: parameters) { row in
                 try Task.checkCancellation()
                 func text(_ index: Int32) -> String {
@@ -92,6 +154,7 @@ package struct Library: Sendable {
               file.pathExtension.lowercased() == "jpg" else { throw CatalogIssue.unsafePath }
         let cache = base.appendingPathComponent("sandbox-cache/\(month)/images-768")
         let local = cache.appendingPathComponent(file.lastPathComponent)
+        guard FileManager.default.fileExists(atPath: local.path) else { throw CatalogIssue.missing }
         guard local.resolvingSymlinksInPath().path == base.resolvingSymlinksInPath()
             .appendingPathComponent("sandbox-cache/\(month)/images-768/\(file.lastPathComponent)").path else {
             throw CatalogIssue.unsafePath

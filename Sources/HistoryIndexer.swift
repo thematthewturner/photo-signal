@@ -6,7 +6,7 @@ import CryptoKit
 /// Menu-bar coordinator. Durable manifests and monthly job databases own the checkpoints.
 final class HistoryIndexer: NSObject {
     private var item: NSStatusItem!
-    private var timer: Timer?
+    private let timer = IndexerTimer()
     private let requestConcurrency = 1
     private lazy var consent = IndexConsent(file: settingsURL)
     private var busy = false
@@ -17,14 +17,27 @@ final class HistoryIndexer: NSObject {
     private var mode: String { get { stateLock.lock(); defer { stateLock.unlock() }; return storedMode } set { stateLock.lock(); storedMode = newValue; stateLock.unlock() } }
     private var storedBackfill = false
     private var backfill: Bool { get { stateLock.lock(); defer { stateLock.unlock() }; return storedBackfill } set { stateLock.lock(); storedBackfill = newValue; stateLock.unlock() } }
-    private var settingsURL: URL { folder.appendingPathComponent("settings.json") }
+    private var settingsURL: URL { folder.appendingPathComponent("new-items-consent-v1.json") }
     private var nextScan = Date.distantPast
     private var stop = true
     private let stateLock = NSLock()
     private let dataLock = NSRecursiveLock()
     private var storedState: [String: Any] = [:]
     private var state: [String:Any] { get {dataLock.lock();defer{dataLock.unlock()};return storedState} set {dataLock.lock();storedState=newValue;dataLock.unlock()} _modify { dataLock.lock(); defer { dataLock.unlock() }; yield &storedState } }
-    private let base = CatalogScan.base
+    private let base: URL
+    private let isolated: Bool
+
+    init(offlineRoot: URL? = nil) {
+        isolated = offlineRoot != nil
+        base = offlineRoot ?? CatalogScan.base
+        super.init()
+    }
+
+    var idleCheckPassed: Bool {
+        isolated && ownsProcessLock && !timer.scheduled && !busy && !consent.active &&
+            mode == "paused" && object(file)["phase"] as? String == "paused" &&
+            !FileManager.default.fileExists(atPath: settingsURL.path)
+    }
     private var folder: URL { base.appendingPathComponent("history") }
     private var file: URL { folder.appendingPathComponent("state.json") }
     private let title = NSMenuItem(title: "Indexer · paused", action: nil, keyEquivalent: "")
@@ -32,11 +45,17 @@ final class HistoryIndexer: NSObject {
     private let usage = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let message = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private var detailWindow: NSWindow?
-    private let text = NSTextView()
-    private let statusLine = NSTextField(wrappingLabelWithString: "")
-    private let progressBar = NSProgressIndicator()
+    private let dashboard = IndexerDisplay()
+    private var statusPopover: IndexerPopover?
     var openViewer: (() -> Void)?
     @MainActor private lazy var login = IndexerLogin()
+    @MainActor private lazy var holds = HoldReviewMenu(base: base, canReview: { [weak self] in
+        guard let self else { return false }
+        return !self.busy && self.mode == "paused" && self.quitCompletion == nil
+    }, didRetain: { [weak self] in
+        self?.state["message"] = "Hold retained. No retry or budget change."
+        self?.refresh()
+    })
     @MainActor func install() {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         processLock = open(folder.appendingPathComponent("agent.lock").path, O_CREAT | O_RDWR, 0o600)
@@ -46,7 +65,7 @@ final class HistoryIndexer: NSObject {
         backfill = settings.backfill
         state = object(file)
         if state.isEmpty { state = ["phase":"ready", "message":"Ready to index older photos. $35 cap · batches of 100 · one request at a time.", "downloads":true, "cap":35.0, "completed_months":[], "gaps":[]] }
-        state["phase"] = "paused"; state["message"] = "Paused. Choose Watch latest photos or Backfill history from the menu bar."; save()
+        state["phase"] = "paused"; state["message"] = "Paused. Only never-run photos are eligible. Prior attempts and matching previews are excluded."; save()
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.title = "Index"
         item.button?.image = NSImage(systemSymbolName: "photo.on.rectangle.angled", accessibilityDescription: "Photo Signal Indexer")
@@ -57,23 +76,33 @@ final class HistoryIndexer: NSObject {
         for (label, action) in [("Resume history",#selector(resumeHistory)),("Watch latest photos",#selector(watchLatest)),("Backfill history…",#selector(backfillHistory)),("Pause after current work",#selector(pause)),("Show indexing status",#selector(showStatus)),("Open Photo Signal",#selector(showViewer)),("Open checkpoint files",#selector(openFiles)),("Quit Indexer",#selector(quit))] {
             let entry=NSMenuItem(title:label,action:action,keyEquivalent:"");entry.target=self;menu.addItem(entry)
         }
+        if isolated {
+            menu.removeAllItems()
+            item.button?.isEnabled = false
+            item.button?.title = "Test"
+            statusPopover = IndexerPopover(item: item, menu: menu, display: dashboard, preview: true) { _ in }
+            refresh()
+            return
+        }
+        menu.insertItem(holds.item, at: max(0, menu.numberOfItems - 1))
         menu.insertItem(login.menuItem, at: max(0, menu.numberOfItems - 1))
-        item.menu = menu
+        statusPopover = IndexerPopover(item: item, menu: menu, display: dashboard) { [weak self] action in
+            self?.performDashboardAction(action)
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(syncLogin),
                                                name: NSApplication.didBecomeActiveNotification, object: nil)
-        timer=Timer.scheduledTimer(withTimeInterval:5,repeats:true) { [weak self] _ in self?.tick() }
         refresh()
         if settings.mode == "watching" { start(backfill: settings.backfill) }
     }
 
     @MainActor @objc private func syncLogin() { login.sync() }
 
-    private func start(backfill requested: Bool) {
-        guard !busy, quitCompletion == nil else { return }
+    private func start(backfill requested: Bool, single: Bool = false) {
+        guard !isolated, !busy, mode != "single", !single || mode == "paused", quitCompletion == nil else { return }
         do {
             try consent.begin(backfill: requested)
             backfill = requested
-            mode = "watching"
+            mode = single ? "single" : "watching"
             resume()
         } catch {
             mode = "paused"
@@ -95,9 +124,17 @@ final class HistoryIndexer: NSObject {
         state["backfill_start_year"] = String(year); save()
         start(backfill: true)
     }
-    private func tick() {
-        if busy { refresh() }
-        if mode == "watching", !busy, quitCompletion == nil, Date() >= nextScan { resume() }
+    private func scheduleUpdates() {
+        guard quitCompletion == nil else { timer.cancel(); return }
+        timer.schedule(busy: busy, watching: mode == "watching" && consent.active,
+                       deadline: nextScan) { [weak self] in
+            guard let self else { return }
+            if self.busy { self.refresh() }
+            else if self.mode == "watching", self.consent.active {
+                if Date() >= self.nextScan { self.resume() }
+                else { self.scheduleUpdates() }
+            }
+        }
     }
     func prepareToQuit(_ completion: @escaping () -> Void) {
         guard ownsProcessLock else { completion(); return }
@@ -120,7 +157,8 @@ final class HistoryIndexer: NSObject {
     private func set(_ phase:String,_ message:String) { state["phase"]=phase;state["message"]=message;save();DispatchQueue.main.async{self.refresh()} }
     private func stopped() -> Bool { stateLock.lock();defer{stateLock.unlock()};return stop }
     @objc func resume() {
-        guard !busy, consent.active, mode == "watching", quitCompletion == nil else { return }
+        guard !isolated, !busy, consent.active, mode == "watching" || mode == "single", quitCompletion == nil else { return }
+        timer.cancel()
         nextScan = Date().addingTimeInterval(900)
         if PHPhotoLibrary.authorizationStatus(for:.readWrite) == .notDetermined {
             set("authorizing","Waiting for macOS Photos access approval…")
@@ -137,17 +175,24 @@ final class HistoryIndexer: NSObject {
             }
             return
         }
+        let single = mode == "single"
         busy=true;stateLock.lock();stop=false;stateLock.unlock()
+        scheduleUpdates()
         Task.detached(priority: .utility) { [self] in
             defer { DispatchQueue.main.async {
-                self.busy = false; self.refresh()
+                if single {
+                    self.mode = "paused"
+                    self.consent.invalidate()
+                    if self.state["phase"] as? String == "pausing" { self.set("paused", "Paused after current work.") }
+                }
+                self.busy = false; self.scheduleUpdates(); self.refresh()
                 self.finishQuit()
             } }
             let fd=open(self.folder.appendingPathComponent("coordinator.lock").path,O_CREAT|O_RDWR,0o600)
             guard fd>=0 else {self.mode = "paused"; self.set("failed","Could not open history lock");return};defer{close(fd)}
             guard flock(fd,LOCK_EX|LOCK_NB)==0 else {self.set("waiting","History is running in another Photo Signal instance");return}
             guard PHPhotoLibrary.authorizationStatus(for:.readWrite) == .authorized else {self.mode = "paused"; self.set("attention","Full Photos access is required for complete historical coverage. Open Photos privacy settings.");return}
-            do { try await self.run() }
+            do { try await self.run(single: single) }
             catch {
                 self.mode = "paused"
                 Diagnostics.logger.error("Indexer paused after a worker failure")
@@ -163,6 +208,7 @@ final class HistoryIndexer: NSObject {
         catch { set("failed", "Indexing stopped. Could not save settings. Check available space.") }
     }
     private func requestStop() {
+        timer.cancel()
         stateLock.lock()
         stop = true
         stateLock.unlock()
@@ -172,16 +218,37 @@ final class HistoryIndexer: NSObject {
     @objc private func quit(){NSApp.terminate(nil)}
     @objc private func showViewer(){NSApp.activate(ignoringOtherApps:true);openViewer?()}
     @objc private func openFiles(){NSWorkspace.shared.open(folder)}
-    @objc func showStatus(){
-        if detailWindow == nil {let w=NSWindow(contentRect:NSRect(x:0,y:0,width:840,height:620),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false);w.title="Photo Signal Indexer";w.isReleasedWhenClosed=false
-            let heading = NSTextField(labelWithString: "Photo Signal Indexer")
-            heading.font = .systemFont(ofSize: 26, weight: .semibold); heading.frame = NSRect(x: 24, y: 568, width: 792, height: 36); heading.autoresizingMask = [.minYMargin]; w.contentView?.addSubview(heading)
-            statusLine.frame = NSRect(x: 24, y: 496, width: 792, height: 64); statusLine.font = .systemFont(ofSize: 14); statusLine.autoresizingMask = [.width, .minYMargin]; w.contentView?.addSubview(statusLine)
-            progressBar.frame = NSRect(x: 24, y: 474, width: 792, height: 10); progressBar.isIndeterminate = false; progressBar.maxValue = 1; progressBar.autoresizingMask = [.width, .minYMargin]; w.contentView?.addSubview(progressBar)
-            let scroll=NSScrollView(frame:NSRect(x:16,y:48,width:808,height:408));scroll.autoresizingMask=[.width,.height];scroll.hasVerticalScroller=true;text.isEditable=false;text.isSelectable=true;text.font = .monospacedSystemFont(ofSize:11,weight:.regular);scroll.documentView=text;w.contentView?.addSubview(scroll)
-            for (i,control) in [("Resume history",#selector(resumeHistory)),("Watch latest",#selector(watchLatest)),("Backfill history…",#selector(backfillHistory)),("Pause",#selector(pause))].enumerated(){let button=NSButton(title:control.0,target:self,action:control.1);button.frame=NSRect(x:16+i*180,y:8,width:165,height:32);w.contentView?.addSubview(button)}
-            w.center();detailWindow=w}
-        refresh();detailWindow?.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
+    @MainActor private func performDashboardAction(_ action: IndexerAction) {
+        switch action {
+        case .single: start(backfill: false, single: true)
+        case .details: self.showStatus()
+        case .watch: self.watchLatest()
+        case .resume: self.resumeHistory()
+        case .backfill: self.backfillHistory()
+        case .pause: self.pause()
+        case .library: self.showViewer()
+        case .files: self.openFiles()
+        case .holds:
+            let item = self.holds.item
+            if item.isEnabled, let selector = item.action {
+                NSApp.sendAction(selector, to: item.target, from: item)
+            }
+        }
+    }
+
+    @MainActor func showPopover() {
+        statusPopover?.show()
+    }
+
+    @MainActor @objc func showStatus() {
+        if detailWindow == nil {
+            detailWindow = dashboardWindow(display: dashboard) { [weak self] action in
+                self?.performDashboardAction(action)
+            }
+        }
+        refresh()
+        detailWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
     private func refresh(){
         let month=state["month"] as? String ?? "—",phase=state["phase"] as? String ?? "ready"
@@ -190,27 +257,38 @@ final class HistoryIndexer: NSObject {
         let spent=totals.reduce(0.0){$0+(($1["calculated_usd"] as? NSNumber)?.doubleValue ?? 0)},reserved=totals.reduce(0.0){$0+(($1["reserved_usd"] as? NSNumber)?.doubleValue ?? 0)}
         let input=totals.reduce(0){$0+(($1["input_tokens"] as? NSNumber)?.intValue ?? 0)},output=totals.reduce(0){$0+(($1["output_tokens"] as? NSNumber)?.intValue ?? 0)}
         let progress=object(base.appendingPathComponent("cloud-index/\(month)/progress.json")),c=progress["counts"] as? [String:Any] ?? [:]
-        let running = busy && !["paused", "watching", "attention_required", "failed", "budget_paused"].contains(phase)
-        let label = running ? "RUNNING" : (phase == "watching" ? "WATCHING — no history running" : (phase == "pausing" ? "PAUSING" : "PAUSED — no indexing running"))
+        let draining = phase == "pausing" || quitCompletion != nil
+        let watching = mode == "watching"
+        let activity = IndexActivity(phase: phase, busy: busy, watching: watching, draining: draining,
+                                     hasReport: !progress.isEmpty, heartbeat: progress["heartbeat_at"] as? String)
+        let label = activity.title
         let scope = backfill ? "History: \(state["backfill_start_year"] as? String ?? "2025") onward" : "Recent photos only"
-        title.title="\(label) · \(month) · \(phase.replacingOccurrences(of: "_", with: " "))"
+        title.title="\(label) · \(month) · \(activity.reportLabel)"
         counts.title="Month: \(c["success"] ?? 0)/\(progress["total"] ?? 0) saved · waiting \(c["waiting"] ?? 0) · unavailable \(c["unavailable"] ?? 0) · uncertain \(c["unknown"] ?? 0) · failed \(c["failed"] ?? 0)"
-        usage.title=String(format:"Total estimated $%.4f + $%.4f reserved / $35 · ",spent,reserved)+"Batch: \(progress["batch_new_requests"] ?? 0)/100 new · month $\(progress["calculated_usd"] ?? 0) · total cap $35"
+        usage.title=String(format:"Total estimated $%.4f + $%.4f reserved / $35 · ",spent,reserved)+"Reported batch: \(progress["batch_new_requests"] ?? 0)/\(progress["batch_limit"] ?? 100) new · month $\(progress["calculated_usd"] ?? 0) · total cap $35"
         message.title=String((state["message"] as? String ?? "").prefix(100))
-        item.button?.title = running ? "Running" : (phase == "watching" ? "Watching" : "Paused")
+        item.button?.title = ""
+        item.button?.image = NSImage(systemSymbolName: busy ? "photo.stack.fill" : "photo.stack",
+                                     accessibilityDescription: "Photo Signal Indexer · " + label)
         let needsReview = ["unknown", "failed", "unavailable"].reduce(0) { $0 + ((c[$1] as? NSNumber)?.intValue ?? 0) }
-        let tooltip = "Photo Signal Indexer · \(phase.capitalized)\n\(month): \(c["success"] ?? 0)/\(progress["total"] ?? 0) saved · \(c["waiting"] ?? 0) waiting · \(needsReview) need review\n" + String(format: "Estimated $%.4f + $%.4f reserved / $35", spent, reserved) + "\nClick for status and controls."
+        let tooltip = "Photo Signal Indexer · \(label)\n\(activity.reportLabel)\n\(month): \(c["success"] ?? 0)/\(progress["total"] ?? 0) saved · \(c["waiting"] ?? 0) waiting · \(needsReview) need review\n" + String(format: "Estimated $%.4f + $%.4f reserved / $35", spent, reserved) + "\nClick for status and controls."
         item.button?.toolTip = tooltip
         item.button?.setAccessibilityHelp(tooltip)
-        statusLine.stringValue = "\(title.title)\n\(scope) · \(counts.title)\n\(message.title)"
-        let total = (progress["total"] as? NSNumber)?.doubleValue ?? 0
-        progressBar.isIndeterminate = running && phase != "indexing"
-        if progressBar.isIndeterminate { progressBar.startAnimation(nil) } else { progressBar.stopAnimation(nil) }
-        progressBar.doubleValue = total > 0 ? ((c["success"] as? NSNumber)?.doubleValue ?? 0) / total : 0
         let completed=state["completed_months"] as? [String] ?? [],gaps=state["gaps"] as? [String] ?? []
-        text.string="PHOTO SIGNAL INDEXER\n\n\(title.title)\n\(counts.title)\n\(usage.title)\n\n\(state["message"] as? String ?? "")\n\nInput tokens: \(input) · Output tokens: \(output)\nCompleted months: \(completed.count)\nMonths with gaps: \(gaps.joined(separator:", "))\n\n100 new requests per batch · up to \(requestConcurrency) concurrent requests · $35 cumulative indexing cap\nMissing previews download from iCloud. Rendered 768px previews go to Fireworks. Names, dates and GPS stay local. Videos excluded.\n\nClose this window to continue from the menu bar. Pause persists across restarts. Quit drains active requests. Watching checks every 15 minutes while awake. Choose Open at Login to start this app automatically.\n\nSaved monthly telemetry:\n" + (String(data:(try? JSONSerialization.data(withJSONObject:progress,options:[.prettyPrinted,.sortedKeys])) ?? Data(),encoding:.utf8) ?? "—")
+        let details = "PHOTO SIGNAL INDEXER\n\n\(title.title)\n\(counts.title)\n\(usage.title)\n\n\(state["message"] as? String ?? "")\n\nInput tokens: \(input) · Output tokens: \(output)\nCompleted months: \(completed.count)\nMonths with gaps: \(gaps.joined(separator:", "))\n\nOne-photo mode stops after one request. Watch and Backfill allow 100 new requests per batch · up to \(requestConcurrency) concurrent requests · $35 cumulative indexing cap\nMissing previews download from iCloud. Rendered 768px previews go to Fireworks. Names, dates and GPS stay local. Videos excluded.\n\nClose this window to continue from the menu bar. Pause persists across restarts. Quit drains active requests. Watching checks every 15 minutes while awake. Choose Open at Login to start this app automatically.\n\nSaved monthly telemetry:\n" + (String(data:(try? JSONSerialization.data(withJSONObject:progress,options:[.prettyPrinted,.sortedKeys])) ?? Data(),encoding:.utf8) ?? "—")
+        func count(_ key: String) -> Int { (c[key] as? NSNumber)?.intValue ?? 0 }
+        dashboard.snapshot = IndexerSnapshot(
+            phase: label,
+            month: month == "—" ? "No active month" : month, scope: scope,
+            message: state["message"] as? String ?? "", saved: count("success"),
+            waiting: count("waiting"), unavailable: count("unavailable"), uncertain: count("unknown"),
+            failed: count("failed"), total: (progress["total"] as? NSNumber)?.intValue ?? 0,
+            months: completed.count, gaps: gaps.count, requests: (progress["batch_new_requests"] as? NSNumber)?.intValue ?? 0,
+            batchLimit: (progress["batch_limit"] as? NSNumber)?.intValue ?? 100,
+            spent: spent, held: reserved, running: busy, watching: watching, draining: draining, details: details,
+            reportLabel: activity.reportLabel)
     }
-    private func run() async throws {
+    private func run(single: Bool) async throws {
         set("scanning","Reading photo dates to prepare the remaining months…")
         let options=PHFetchOptions();options.includeHiddenAssets=false;options.predicate=NSPredicate(format:"mediaType == %d",PHAssetMediaType.image.rawValue)
         if !backfill, let cutoff = Calendar.current.date(byAdding: .month, value: -4, to: Date()) {
@@ -240,11 +318,12 @@ final class HistoryIndexer: NSObject {
             let fingerprint = AssetRevision.fingerprint(current.map {
                 AssetRevision(id: $0.localIdentifier, modified: $0.modificationDate, favorite: $0.isFavorite)
             })
-            if fingerprints[month] == fingerprint { continue }
+            if !single && fingerprints[month] == fingerprint { continue }
             if stopped() { break }
             guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized else {
                 throw IndexIssue.consent
             }
+            if single && current.isEmpty { continue }
             if current.isEmpty {
                 // A full fetch, still authorized, is required to retire the last member.
                 // An entirely empty library may indicate a library switch or access loss.
@@ -259,7 +338,7 @@ final class HistoryIndexer: NSObject {
                 save()
                 continue
             }
-            if stopped(){break};state["month"]=month;set("exporting","Preparing \(month) previews; older months follow automatically.")
+            if stopped(){break};state["month"]=month;set("exporting",single ? "Preparing recent previews for one request…" : "Preparing \(month) previews; older months follow automatically.")
             let source=base.appendingPathComponent("sandbox-cache/\(month)")
             try export(month,current.sorted{($0.creationDate ?? .distantPast)<($1.creationDate ?? .distantPast)},source)
             if stopped(){break}
@@ -273,18 +352,24 @@ final class HistoryIndexer: NSObject {
             try refreshPeople(month: month, source: source, directory: path)
             repeat {
                 if stopped() { break }
-                set("indexing", "\(month) · processing up to 100 photos, one request at a time.")
+                set("indexing", single ? "Checking for one never-run photo…" : "\(month) · processing up to 100 photos, one request at a time.")
                 try checkSpace()
-                let phase = try await NativeIndex.run(base: base, month: month, contract: contract) { [weak self] in
+                let phase = try await NativeIndex.run(base: base, month: month, contract: contract, singleRequest: single) { [weak self] in
                     guard let self else { return false }
-                    return self.mode == "watching" && !self.stopped()
+                    return self.mode == (single ? "single" : "watching") && !self.stopped()
                         && PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized
                         && !FileManager.default.fileExists(atPath: marker.path)
                 }
                 if stopped() { break }
                 switch phase {
-                case .more: continue
+                case .singleSaved:
+                    set("paused", "One new photo saved in \(month). Paused. Refresh Library to see it.")
+                    return
+                case .more:
+                    if single { set("paused", "One request limit reached. Paused."); return }
+                    continue
                 case .complete, .gaps:
+                    if single { break }
                     fingerprints[month] = fingerprint
                     state["month_fingerprints"] = fingerprints
                     done.insert(month)
@@ -299,6 +384,10 @@ final class HistoryIndexer: NSObject {
                 }
                 break
             } while !stopped()
+        }
+        if single {
+            set("paused", stopped() ? "Paused." : "No eligible recent photo found. No Fireworks request sent.")
+            return
         }
         if !stopped(), backfill { backfill = false }
         set(stopped() ? "paused":"watching",stopped() ? "Checkpoint saved. Resume skips completed work.":"Up to date for the requested range. Watching recent photos every 15 minutes. Videos excluded.")

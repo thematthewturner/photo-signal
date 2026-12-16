@@ -14,8 +14,23 @@ struct CatalogReader {
         guard try file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false,
               let resolved = realpath(file.path, nil) else { throw CatalogIssue.unsafePath }
         defer { free(resolved) }
+        return try readPath(String(cString: resolved), flags: SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW, body)
+    }
+
+    static func readDisplay<T>(_ file: URL, _ body: (CatalogReader) throws -> T) throws -> T {
+        let snapshot = try LibraryReadSnapshot(files: [file])
+        let result = try readLibrary(file, snapshot: snapshot, body)
+        try snapshot.validate()
+        return result
+    }
+
+    static func readLibrary<T>(_ file: URL, snapshot: LibraryReadSnapshot, _ body: (CatalogReader) throws -> T) throws -> T {
+        try readPath(snapshot.path(file), flags: SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW | SQLITE_OPEN_URI, body)
+    }
+
+    private static func readPath<T>(_ path: String, flags: Int32, _ body: (CatalogReader) throws -> T) throws -> T {
         var handle: OpaquePointer?
-        let code = sqlite3_open_v2(resolved, &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW, nil)
+        let code = sqlite3_open_v2(path, &handle, flags, nil)
         defer { sqlite3_close(handle) }
         guard code == SQLITE_OK, let handle else { throw CatalogIssue.unreadable }
         sqlite3_busy_timeout(handle, 500)
@@ -58,6 +73,8 @@ struct CatalogReader {
 package struct CatalogInspection: Sendable {
     package private(set) var assets: Int64 = 0
     package private(set) var months = 0
+    package private(set) var byMonth = [String:[Int64]]()
+    package private(set) var totals = IndexTotals()
     package private(set) var attempts: Int64 = 0
     package private(set) var unresolved: Int64 = 0
     package private(set) var settled = 0.0
@@ -76,11 +93,14 @@ package struct CatalogInspection: Sendable {
         let history = base.appendingPathComponent("cloud-index")
         guard history.resolvingSymlinksInPath().path == history.path else { throw CatalogIssue.unsafePath }
         for folder in try FileManager.default.contentsOfDirectory(at: history, includingPropertiesForKeys: [.isDirectoryKey]) {
-            guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else { continue }
             guard try folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else { throw CatalogIssue.unsafePath }
+            guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else { continue }
+            var monthly = IndexTotals()
             try CatalogReader.read(folder.appendingPathComponent("run.sqlite")) { reader in
                 try reader.validate()
                 try reader.rows("SELECT status,cost,reservation FROM attempts") { row in
+                    try monthly.include(row)
+                    try totals.include(row)
                     let pending = sqlite3_column_type(row, 1) == SQLITE_NULL
                     let index: Int32 = pending ? 2 : 1
                     let amount = sqlite3_column_double(row, index)
@@ -90,6 +110,7 @@ package struct CatalogInspection: Sendable {
                     if pending { held += amount; unresolved += 1 }
                     else { settled += amount }
                 }
+                byMonth[folder.lastPathComponent] = [Int64(monthly.requests),monthly.spent,monthly.held]
                 months += 1
             }
         }
